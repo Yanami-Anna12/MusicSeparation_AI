@@ -1,5 +1,9 @@
 # MusicSeparation_AI
 
+## 许可证
+
+Yanami-Anna12 有权授权的项目原创代码采用 [MIT License](LICENSE)。第三方代码及依赖、模型权重和运行库分别遵循各自的许可条款，项目的 MIT 授权不延伸至这些内容。参见 [第三方依赖与模型授权清单](docs/THIRD_PARTY_LICENSES.md)。
+
 本地音乐源分离工具，支持 NVIDIA CUDA 加速和 CPU 分轨。支持将混音歌曲输出为人声和伴奏，或进一步拆为六条独立音轨。
 
 GitHub 仓库包含源码、文档、模型配置和实验代码。便携运行环境、第三方运行库、模型权重、音频和任务数据单独保存在本地。克隆源码后，请参考 [安装记录](docs/INSTALLATION.md) 和 [便携版说明](docs/PORTABLE.md) 准备依赖、模型及运行组件。

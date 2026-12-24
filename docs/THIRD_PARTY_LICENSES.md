@@ -1,6 +1,6 @@
 # 第三方依赖与模型授权清单
 
-核查对象为 Windows x64 v0.1.0 候选包。项目根目录没有项目 LICENSE，授权由所有者决定。`UNKNOWN` 表示没有取得可核实的授权证据。
+核查对象为 Windows x64 v0.1.0 候选包。项目原创代码的 MIT 许可仅覆盖 Yanami-Anna12 有权授权的内容。`UNKNOWN` 表示没有取得可核实的授权证据。
 
 ## 模型
 
@@ -28,7 +28,7 @@
 
 FFmpeg 该构建的 GitHub Releases 资产列表仅有二进制变体和校验清单，未列可直接对应的源码归档。已定位 [FFmpeg 基础提交](https://github.com/FFmpeg/FFmpeg/commit/fc652537fd46691a7f29c9dcd2de4aaca45cec6f) 及[发行构建脚本](https://github.com/FFmpeg-Builds/FFmpeg-Builds/blob/autobuild-2026-12-21-12-44/build.sh)。实际 `ffmpeg -buildconf` 含 `--enable-libmp3lame`、`--enable-libopus` 与 `--enable-libvorbis` 等选项，还需确认与发行二进制及链接外部组件对应的源码集合。
 
-原生文件属性显示 `cudnn64_9.dll` 文件版本为 `9.1.0.70`。项目授权选择、FFmpeg 对应源码交付及未确认的运行时分发条件尚待关闭。两份本地候选 ZIP 均未上传。
+原生文件属性显示 `cudnn64_9.dll` 文件版本为 `9.1.0.70`。FFmpeg 对应源码交付及未确认的运行时分发条件尚待关闭。两份本地候选 ZIP 均未上传。
 
 ## FFmpeg 按需获取
 
