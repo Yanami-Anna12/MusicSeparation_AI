@@ -53,7 +53,13 @@ def select_compute_device() -> str:
 
 
 def configure_separator_device(separator, device: str) -> None:
-    """Keep audio-separator's automatic selection consistent with our preflight."""
+    """Use the selected device and keep library model acquisition local."""
+    def require_local_asset(_url, output_path):
+        if not Path(output_path).is_file():
+            raise PipelineError(f"Local model asset is missing: {Path(output_path).name}. Reinstall or import the model.")
+
+    # audio-separator 0.30.2 otherwise downloads missing assets inside load_model.
+    separator.download_file_if_not_exists = require_local_asset
     if device == "cpu":
         import torch
         separator.torch_device = torch.device("cpu")

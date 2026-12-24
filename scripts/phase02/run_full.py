@@ -725,6 +725,8 @@ def run_validation(
         str(metadata_path),
         "--input",
         str(input_path),
+        "--model-dir",
+        str(MODEL_DIR),
     ]
     try:
         completed = subprocess.run(
@@ -757,7 +759,9 @@ def run_validation(
 
 
 def main() -> int:
+    global MODEL_DIR
     parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--model-dir", type=Path, default=MODEL_DIR)
     parser.add_argument(
         "audio_file",
         help="Any single audio file readable by the installed FFmpeg/librosa stack.",
@@ -771,6 +775,7 @@ def main() -> int:
         ),
     )
     args = parser.parse_args()
+    MODEL_DIR = args.model_dir.resolve()
 
     overall_start = time.perf_counter()
     started_at = utc_now()

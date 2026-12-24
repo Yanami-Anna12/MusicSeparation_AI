@@ -1,5 +1,5 @@
 #!/usr/bin/env python
-"""Prepare an MFLAC input as verified, lossless FLAC for MusicSeparation_AI."""
+"""Prepare MFLAC and MGG inputs as verified original-format audio."""
 
 from __future__ import annotations
 
@@ -95,8 +95,11 @@ def decode_check(path: Path, info: FlacInfo, *, strict: bool) -> DecodeCheck:
     return DecodeCheck(code, count // info.channels, checksum.hexdigest())
 
 
-def decrypt_musicex(source: Path, raw: Path) -> None:
+def decrypt_musicex(source: Path, raw: Path, expected_header: bytes = b"fLaC") -> None:
     footer = parse_musicex(source)
+    expected_extension = ".mgg" if expected_header == b"OggS" else ".mflac"
+    if not Path(footer.filename).suffix.lower().startswith(expected_extension):
+        raise MusicExError("MusicEx 资源格式与所选文件不匹配。")
     progress(7, "读取 QQ 音乐当前登录会话并获取本曲密钥")
     encoded_key = fetch_musicex_key(footer)
     try:
@@ -115,19 +118,19 @@ def decrypt_musicex(source: Path, raw: Path) -> None:
             size = min(1024 * 1024, footer.audio_length - processed)
             block = bytearray(reader.read(size))
             if len(block) != size:
-                raise MusicExError("MFLAC 文件未下载完整。")
+                raise MusicExError("QQ 音乐文件未下载完整。")
             if rc4:
                 rc4.decrypt_into(block, processed)
             else:
                 qmc2.map_decrypt(block, key, processed)
-            if not processed and not block.startswith(b"fLaC"):
-                raise MusicExError("未得到 FLAC 音频；密钥可能已失效或与文件不匹配。")
+            if not processed and not block.startswith(expected_header):
+                raise MusicExError("未得到预期音频容器；密钥可能已失效或与文件不匹配。")
             writer.write(block)
             processed += size
             percent = processed * 10 // footer.audio_length
             if percent > last_percent:
                 last_percent = percent
-                progress(8 + percent // 2, f"正在解密 MFLAC（{percent * 10}%）")
+                progress(8 + percent // 2, f"正在解密 QQ 音乐文件（{percent * 10}%）")
 
 
 def normalize_flac(source: Path, destination: Path, report_path: Path | None = None) -> dict:
@@ -199,6 +202,64 @@ def normalize_flac(source: Path, destination: Path, report_path: Path | None = N
     return report
 
 
+def normalize_ogg(source: Path, destination: Path, report_path: Path | None = None) -> dict:
+    """Verify Ogg audio and preserve the original encoded stream byte for byte."""
+    if not source.is_file():
+        raise MusicExError("输入文件不存在。")
+    if destination.exists():
+        raise MusicExError("输出 OGG 已存在，拒绝覆盖。")
+    destination.parent.mkdir(parents=True, exist_ok=True)
+    with source.open("rb") as stream:
+        encrypted = stream.read(4) != b"OggS"
+    progress(6, "正在识别 MGG 内容")
+    with tempfile.TemporaryDirectory(prefix="mgg-", dir=destination.parent) as name:
+        raw = Path(name) / "decoded.ogg"
+        if encrypted:
+            decrypt_musicex(source, raw, b"OggS")
+        else:
+            shutil.copyfile(source, raw)
+        progress(14, "正在完整验证 OGG 音频")
+        probe = subprocess.run(
+            ["ffprobe", "-v", "error", "-select_streams", "a:0",
+             "-show_entries", "stream=codec_name,sample_rate,channels,duration:format=format_name,duration",
+             "-of", "json", str(raw)], capture_output=True, check=True, timeout=60,
+        )
+        metadata = json.loads(probe.stdout)
+        streams = metadata.get("streams", [])
+        if len(streams) != 1 or metadata.get("format", {}).get("format_name") != "ogg":
+            raise MusicExError("解密结果不是可识别的 OGG 音频。")
+        audio = streams[0]
+        duration = float(audio.get("duration") or metadata["format"].get("duration") or 0)
+        sample_rate = int(audio.get("sample_rate") or 0)
+        channels = int(audio.get("channels") or 0)
+        if not np.isfinite(duration) or duration <= 0 or sample_rate <= 0 or channels <= 0:
+            raise MusicExError("OGG 音频参数无效。")
+        decoded = subprocess.run(
+            ["ffmpeg", "-hide_banner", "-loglevel", "error", "-xerror", "-i", str(raw),
+             "-map", "0:a:0", "-f", "null", "-"],
+            capture_output=True, timeout=1800,
+        )
+        if decoded.returncode or decoded.stderr:
+            raise MusicExError("OGG 音频未通过完整解码校验，已停止处理。")
+        raw.rename(destination)
+    report = {
+        "format": "ogg",
+        "codec": audio["codec_name"],
+        "encrypted_input": encrypted,
+        "sample_rate": sample_rate,
+        "channels": channels,
+        "duration": duration,
+        "full_decode_passed": True,
+        "source_pcm_md5_verified": False,
+        "container_repaired_losslessly": False,
+        "size": destination.stat().st_size,
+    }
+    if report_path:
+        report_path.write_text(json.dumps(report, ensure_ascii=False, indent=2), encoding="utf-8")
+    progress(18, "原始 OGG 已生成并通过完整解码校验")
+    return report
+
+
 def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--input", required=True, type=Path)
@@ -208,13 +269,14 @@ def main() -> int:
     for stream in (sys.stdout, sys.stderr):
         stream.reconfigure(encoding="utf-8", errors="replace")
     try:
-        normalize_flac(args.input.resolve(), args.output.resolve(), args.report)
+        normalize = normalize_ogg if args.input.suffix.lower() == ".mgg" else normalize_flac
+        normalize(args.input.resolve(), args.output.resolve(), args.report)
     except MusicExError as exc:
         print(f"MFLAC_ERROR: {exc}", flush=True)
         return 1
     except (OSError, ValueError, subprocess.SubprocessError) as exc:
         # Do not print unfiltered exception data from the QQ Music login/key flow.
-        print(f"MFLAC_ERROR: FLAC 处理失败（{type(exc).__name__}）。请检查 FFmpeg、磁盘空间及文件权限。", flush=True)
+        print(f"MFLAC_ERROR: 音频处理失败（{type(exc).__name__}）。请检查 FFmpeg、磁盘空间及文件权限。", flush=True)
         return 1
     return 0
 

@@ -83,6 +83,11 @@ internal sealed class Launcher : Form
         {
             Directory.CreateDirectory(Path.Combine(root, "logs"));
             File.WriteAllText(LogPath, "MusicSplit startup " + DateTime.Now.ToString("s") + Environment.NewLine, Encoding.UTF8);
+            string overlay = Path.Combine(root, "runtime-overlay.txt");
+            if (File.Exists(overlay))
+                foreach (string file in File.ReadAllLines(overlay))
+                    if (!File.Exists(Path.Combine(root, file)))
+                        throw new FileNotFoundException("便携包不完整。请将主 ZIP 和 runtime-cuda ZIP 解压到同一位置，然后重新启动。");
             await EnsureWebViewRuntime();
             if (closing) return;
 

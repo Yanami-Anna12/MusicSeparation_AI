@@ -34,12 +34,12 @@ class MusicExFooter:
 def parse_musicex(path: Path) -> MusicExFooter:
     size = path.stat().st_size
     if size <= 192:
-        raise MusicExError("MFLAC 文件过短，无法解析 MusicEx 格式。")
+        raise MusicExError("QQ 音乐文件过短，无法解析 MusicEx 格式。")
     with path.open("rb") as stream:
         stream.seek(-16, os.SEEK_END)
         trailer = stream.read(16)
         if trailer[8:] != b"musicex\0":
-            raise MusicExError("不支持该 MFLAC 加密版本；当前支持带 MusicEx V1 尾部的文件。")
+            raise MusicExError("不支持该 QQ 音乐加密版本；当前支持带 MusicEx V1 尾部的文件。")
         footer_size = int.from_bytes(trailer[:4], "little")
         version = int.from_bytes(trailer[4:8], "little")
         if version != 1 or not 192 <= footer_size <= min(65536, size - 1):
@@ -56,8 +56,8 @@ def parse_musicex(path: Path) -> MusicExFooter:
             raise MusicExError("MusicEx 文件信息无法解析。") from exc
 
     mid, filename = field_at(0x0C, 60), field_at(0x48, 68)
-    if not re.fullmatch(r"[A-Za-z0-9]+", mid) or not re.fullmatch(r"[A-Za-z0-9._-]+\.mflac", filename, re.IGNORECASE):
-        raise MusicExError("MusicEx 文件中缺少有效的歌曲标识或 MFLAC 资源名称。")
+    if not re.fullmatch(r"[A-Za-z0-9]+", mid) or not re.fullmatch(r"[A-Za-z0-9._-]+\.(?:mflac[012ahlm]?|mgg[012ahlm]?)", filename, re.IGNORECASE):
+        raise MusicExError("MusicEx 文件中缺少有效的歌曲标识或支持的资源名称。")
     return MusicExFooter(size - footer_size, mid, filename)
 
 

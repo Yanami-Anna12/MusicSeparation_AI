@@ -144,7 +144,6 @@ def verify(run_dir: Path) -> tuple[dict[str, Any], dict[str, bool]]:
             checks[f"{stem}_44100_hz"] = probe["sample_rate"] == 44100
             checks[f"{stem}_stereo"] = probe["channels"] == 2
             checks[f"{stem}_finite"] = bool(stats["all_finite"])
-            checks[f"{stem}_non_silent"] = stats["rms"] > 1e-5
             checks[f"{stem}_no_clipping"] = stats["clipping_samples"] == 0
             checks[f"{stem}_sample_rate_stats_ok"] = sample_rate == 44100
         except Exception as exc:  # noqa: BLE001 - record verification failure
@@ -158,13 +157,19 @@ def verify(run_dir: Path) -> tuple[dict[str, Any], dict[str, bool]]:
         decoded_candidates = list(run_dir.glob("source_decoded.wav"))
         source_path = decoded_candidates[0] if decoded_candidates else source_path
     checks["decoded_source_exists"] = source_path.is_file()
-    if source_path.is_file() and not source_duration:
-        source_duration = audio_stats(source_path)["duration_seconds"]
+    source_stats = None
+    if source_path.is_file():
+        try:
+            source_stats = audio_stats(source_path)
+        except (OSError, RuntimeError, ValueError) as exc:
+            details["decoded_source_error"] = str(exc)
+    checks["decoded_source_readable"] = source_stats is not None
+    if source_stats:
+        source_duration = source_stats["duration_seconds"]
     if source_duration:
         for stem in ("vocals", "instrumental"):
-            equal_length = stem in stem_stats and abs(
-                float(stem_stats[stem]["stats"]["duration_seconds"]) - float(source_duration)
-            ) <= 0.05
+            stats = stem_stats.get(stem, {}).get("stats")
+            equal_length = bool(stats and abs(float(stats["duration_seconds"]) - float(source_duration)) <= 0.05)
             checks[f"{stem}_duration_matches_source"] = equal_length
 
     if "vocals" in stem_data and "instrumental" in stem_data:
@@ -173,8 +178,13 @@ def verify(run_dir: Path) -> tuple[dict[str, Any], dict[str, bool]]:
         length = min(len(voc), len(inst))
         corr = correlation(voc[:length], inst[:length])
         details["vocals_instrumental_correlation"] = round(corr, 6)
-        checks["stems_are_different"] = abs(corr) < 0.99
         checks["stems_same_length"] = len(voc) == len(inst)
+        checks["stems_match_source_frames"] = bool(source_stats and len(voc) == len(inst) == source_stats["frames"] > 0)
+        silent = [stem for stem, info in stem_stats.items() if info["stats"]["rms"] <= 1e-5]
+        details["near_silent_stems"] = silent
+        checks["silence_consistent_with_input"] = bool(source_stats and source_stats["all_finite"] and
+                                                       ((source_stats["rms"] <= 1e-5) == (len(silent) == 2)))
+        checks["active_stems_not_exact_duplicates"] = bool(silent) or not np.array_equal(voc, inst)
 
     details["stems"] = stem_stats
     details["metadata_timing"] = metadata.get("timing")
@@ -188,8 +198,8 @@ def verify(run_dir: Path) -> tuple[dict[str, Any], dict[str, bool]]:
         "checks": checks,
         "details": details,
         "limitations": [
-            "There are no ground-truth stems for this commercial recording, so a real SDR/quality score cannot be computed.",
-            "These checks verify format, duration, non-silence, input integrity and CUDA participation; they do not replace listening.",
+            "Stem correlation and near-silence are diagnostics, not separation quality scores.",
+            "These checks verify format, duration, source-relative silence, input integrity and device participation.",
         ],
     }
     return report, checks

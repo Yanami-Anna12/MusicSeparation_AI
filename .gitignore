@@ -4,6 +4,10 @@ __pycache__/
 *.py[cod]
 .pkg_inspect/
 *.part
+/model-settings.json
+/model-settings.tmp
+/ffmpeg-settings.json
+/ffmpeg-settings.tmp
 dist/
 runtime/
 tools/
@@ -14,6 +18,16 @@ log/
 *.wav
 *.flac
 *.mflac
+*.mflac0
+*.mgg
+*.mgg0
+*.mgg1
+*.qmc*
+*.ncm
+*.kgm
+*.kgma
+*.kgg
+*.vpr
 *.mp3
 *.ogg
 *.m4a
@@ -23,6 +37,10 @@ log/
 *.aif
 .env
 .env.*
+*.pfx
+*.p12
+.git-credentials
+.netrc
 
 # Large or user-owned data
 input/*
@@ -33,6 +51,12 @@ models/*.part
 models/*.pth
 models/*.onnx
 models/phase02_demucs/*.th
+/models/**/*.ckpt
+/models/**/*.pth
+/models/**/*.th
+/models/**/*.pt
+/models/**/*.safetensors
+/models/**/*.onnx
 logs/*.log
 logs/*.json
 *.pkf

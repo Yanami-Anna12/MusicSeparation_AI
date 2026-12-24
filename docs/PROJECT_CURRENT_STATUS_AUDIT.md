@@ -1,6 +1,6 @@
 # MusicSeparation_AI 项目现状审计
 
-审计以静态检查和版本查询为主，没有启动模型推理、安装依赖或读取登录会话。当前目录为 `C:\Users\12966\Documents\SPON\音频ai项目\MusicSeparation_AI`，与指定路径一致。`git status --short --branch` 返回非 Git 仓库，当前分支及未提交修改为 UNKNOWN。
+审计以静态检查和版本查询为主，没有启动模型推理、安装依赖或读取登录会话。当前目录为 `C:\Users\<用户>\Documents\SPON\音频ai项目\MusicSeparation_AI`，与指定路径一致。`git status --short --branch` 返回非 Git 仓库，当前分支及未提交修改为 UNKNOWN。
 
 ## 执行摘要与进度
 

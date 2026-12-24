@@ -149,6 +149,7 @@ def rms_windows(data: np.ndarray, sample_rate: int) -> list[float]:
 
 def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--model-dir", type=Path, default=MODEL_DIR)
     parser.add_argument("--full-dir", type=Path, default=DEFAULT_FULL_DIR)
     parser.add_argument(
         "--metadata",
@@ -273,7 +274,7 @@ def main() -> int:
 
     model_integrity = {}
     for filename, spec in MODEL_SPECS.items():
-        path = MODEL_DIR / filename
+        path = args.model_dir / filename
         if path.is_file():
             actual_size = path.stat().st_size
             actual_hash = sha256_file(path)
@@ -292,7 +293,7 @@ def main() -> int:
         item.get("size_ok") for item in model_integrity.values()
     )
     checks["only_expected_th_files_in_phase02_model_dir"] = sorted(
-        path.name for path in MODEL_DIR.glob("*.th")
+        path.name for path in args.model_dir.glob("*.th")
     ) == sorted(name for name in MODEL_SPECS if name.endswith(".th"))
     details["model_integrity_now"] = model_integrity
 

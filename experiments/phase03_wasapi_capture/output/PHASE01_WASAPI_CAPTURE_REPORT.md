@@ -1,6 +1,6 @@
 # Phase 1 WASAPI 系统音频捕获可行性验证
 
-项目 MusicSeparation_AI，路径 C:\Users\12966\Documents\SPON\音频ai项目\MusicSeparation_AI。实验位于 experiments/phase03_wasapi_capture。测试状态统一使用 PASS、FAIL、BLOCKED、NOT_TESTED。
+项目 MusicSeparation_AI，路径 C:\Users\<用户>\Documents\SPON\音频ai项目\MusicSeparation_AI。实验位于 experiments/phase03_wasapi_capture。测试状态统一使用 PASS、FAIL、BLOCKED、NOT_TESTED。
 
 ## 1 执行摘要
 

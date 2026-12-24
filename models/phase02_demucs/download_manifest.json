@@ -1,10 +1,10 @@
 {
   "generated_at": "2026-12-15T07:12:25+00:00",
   "model_key": "Demucs v4: htdemucs_6s",
-  "model_dir": "C:\\Users\\12966\\Documents\\SPON\\音频ai项目\\MusicSeparation_AI\\models\\phase02_demucs",
+  "model_dir": "models/phase02_demucs",
   "catalog": {
-    "source": "C:\\Users\\12966\\Documents\\SPON\\音频ai项目\\MusicSeparation_AI\\models\\download_checks.json",
-    "target": "C:\\Users\\12966\\Documents\\SPON\\音频ai项目\\MusicSeparation_AI\\models\\phase02_demucs\\download_checks.json",
+    "source": "models/download_checks.json",
+    "target": "models/phase02_demucs/download_checks.json",
     "copied_from_phase01": true,
     "sha256": "d3622e1fa19c161d3cf704927711b453d593a3f1eb0f2e0838c3136907935151",
     "catalog_version": "UVR_Patch_10_6_23_4_27",

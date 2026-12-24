@@ -230,3 +230,13 @@ footer { color: #697488; font-size: 10px; display: flex; align-items: center; ju
   .history-row .history-date { display: none; }
   footer { font-size: 9px; align-items: flex-start; }
 }
+.model-manager { margin: 20px 0; }
+.model-manager summary { cursor: pointer; font-weight: 650; }
+.model-manager summary span { margin-left: 12px; color: var(--muted, #a7aece); font-weight: 400; }
+#model-settings, .model-actions { display: flex; flex-wrap: wrap; gap: 10px; align-items: end; }
+#model-settings { margin: 16px 0; }
+#model-settings label { display: grid; gap: 6px; flex: 1 1 230px; }
+#model-settings input { min-width: 0; padding: 8px; color: inherit; background: transparent; border: 1px solid #50566c; border-radius: 6px; }
+.model-store-row { display: grid; gap: 8px; border-top: 1px solid #34394a; padding: 14px 0; }
+.model-store-row code { overflow-wrap: anywhere; color: var(--muted, #a7aece); }
+.model-store-row progress { width: 100%; }

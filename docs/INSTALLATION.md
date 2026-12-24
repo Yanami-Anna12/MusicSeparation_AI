@@ -1,7 +1,7 @@
 # 安装与环境记录
 
 - 日期：2026-12-14（Asia/Shanghai）
-- 项目实际路径：`C:\Users\12966\Documents\SPON\音频ai项目\MusicSeparation_AI`
+- 项目实际路径：`C:\Users\<用户>\Documents\SPON\音频ai项目\MusicSeparation_AI`
 - 需求中写的 `D:\MusicSeparation_AI` 不存在；执行机只有 `C:` 盘，未创建/修改盘符。
 
 ## 1. 安装前基线
@@ -9,8 +9,8 @@
 | 检查项 | 结果 |
 |---|---|
 | Windows | Windows 10 专业版 10.0.19045，x64 |
-| Conda | 4.12.0，base `C:\Users\12966\miniconda3` |
-| 全局 Python | 3.7.13（`C:\Users\12966\miniconda3\python.exe`），pip 24.0 |
+| Conda | 4.12.0，base `C:\Users\<用户>\miniconda3` |
+| 全局 Python | 3.7.13（`C:\Users\<用户>\miniconda3\python.exe`），pip 24.0 |
 | GPU | NVIDIA GeForce RTX 3060 Laptop GPU，6144 MiB，compute capability 8.6 |
 | NVIDIA 驱动 | 596.21；`nvidia-smi` 报告 CUDA Version 13.2 |
 | ffmpeg | 已有 `2025-12-18-git-78c75d546a-full_build` |
@@ -40,7 +40,7 @@ conda create -n musicsplit python=3.11 --offline -y
 ```text
 Python 3.11.18
 pip 26.2.2
-环境: C:\Users\12966\miniconda3\envs\musicsplit
+环境: C:\Users\<用户>\miniconda3\envs\musicsplit
 ```
 
 没有执行 `conda init`，没有把环境写入用户/系统的 `PATH`。后续全部通过解释器绝对路径运行。
@@ -50,7 +50,7 @@ pip 26.2.2
 RTX 3060 是 Ampere（sm_86），使用官方 CUDA 12.1 Windows wheel：
 
 ```powershell
-$py = "C:\Users\12966\miniconda3\envs\musicsplit\python.exe"
+$py = "C:\Users\<用户>\miniconda3\envs\musicsplit\python.exe"
 
 & $py -m pip install --no-cache-dir `
   torch==2.5.1+cu121 torchaudio==2.5.1+cu121 `
@@ -150,7 +150,7 @@ $py -E .\scripts\download_model.py
 检查时发现机器预先存在：
 
 ```text
-PYTHONPATH=C:\Users\12966\AppData\Roaming\Python\Python38\site-packages
+PYTHONPATH=C:\Users\<用户>\AppData\Roaming\Python\Python38\site-packages
 CUDA_VISIBLE_DEVICES=0
 ```
 
@@ -159,7 +159,7 @@ CUDA_VISIBLE_DEVICES=0
 在当前隔离启动下，关键模块来源全部是：
 
 ```text
-C:\Users\12966\miniconda3\envs\musicsplit\Lib\site-packages\...
+C:\Users\<用户>\miniconda3\envs\musicsplit\Lib\site-packages\...
 ```
 
 检查日志：[logs/17_isolated_env_check.log](../logs/17_isolated_env_check.log)、

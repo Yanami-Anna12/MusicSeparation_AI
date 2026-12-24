@@ -76,7 +76,11 @@ flowchart TD
 
 下载接口只允许访问指定任务的已验证文件。服务端检查 Host 和上传请求来源，文件路径也限制在该任务目录中。
 
-## 4. MFLAC 解密和无损完整性校验
+## 4. MFLAC / MGG 解密和完整性校验
+
+统一入口为 scripts/decrypt_audio.py。它依据 scripts/audio_formats.py 的登记表识别 QQ、网易云和酷狗格式，优先走既有 MusicEx V1 路径，其余由本地 Unlock Music CLI 解析并验证。输出文件后缀根据实际恢复的容器决定，任务记录与下载接口共用这一结果。详细格式和版本限制见 [多平台加密音频兼容](ENCRYPTED_AUDIO.md)。
+
+MGG MusicEx V1 使用相同的资源密钥获取与流式解密路径，验证解密后的 OggS 容器，并通过 FFprobe 校验音频参数及 FFmpeg 严格完整解码。输出保留原 OGG 编码数据，可试听、下载或直接进入分轨。MFLAC 仍沿用 FLAC STREAMINFO 与 PCM MD5 校验流程。
 
 ### 4.1 判断文件内容
 

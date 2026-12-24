@@ -39,17 +39,17 @@
           <section class="panel source-panel">
             <div class="section-title"><span class="step">01</span><h2>选择音频</h2></div>
             <label id="dropzone" class="dropzone" for="file-input">
-              <input id="file-input" type="file" accept=".wav,.ogg,.mp3,.flac,.mflac,.m4a,.opus,.aac,.aiff,.aif" hidden>
+              <input id="file-input" type="file" accept=".wav,.ogg,.mp3,.flac,.mflac,.mgg,.m4a,.opus,.aac,.aiff,.aif" hidden>
               <span class="upload-symbol" aria-hidden="true">↑</span>
               <strong>将音频拖放到这里</strong>
               <span>或点击选择本地文件</span>
-              <span class="format-line">WAV · MP3 · FLAC · OGG · M4A · MFLAC</span>
+              <span class="format-line">WAV · MP3 · FLAC · OGG · QQ 音乐 · 网易云 · 酷狗</span>
             </label>
             <div class="selected-file" id="selected-file" hidden>
               <div class="file-info"><span class="file-icon" aria-hidden="true">♫</span><div><strong id="file-name"></strong><span id="file-size"></span></div><button class="icon-button" id="clear-file" aria-label="移除已选音频">×</button></div>
               <audio id="source-audio" controls preload="metadata" hidden></audio>
             </div>
-            <div class="notice"><span aria-hidden="true">ⓘ</span> 文件保存在本地，最大支持 2 GB。支持 QQ 音乐 MusicEx V1 解密。</div>
+            <div class="notice"><span aria-hidden="true">ⓘ</span> 文件保存在本地，最大支持 2 GB。支持多平台加密音频解析。</div>
           </section>
           <section class="panel model-panel">
             <div class="section-title"><span class="step">02</span><h2>选择分离模式</h2></div>
@@ -70,7 +70,7 @@
               <label class="mode-card" id="mode-decrypt" hidden>
                 <input type="radio" name="mode" value="decrypt">
                 <div class="mode-art decrypt" aria-hidden="true"><span>F</span></div>
-                <div class="mode-body"><div class="mode-title"><strong>仅解密 FLAC</strong><span class="stem-count">无损</span></div><small>QM Unlock · MusicEx V1</small><p>还原并校验原始无损音频，不执行 GPU 分轨。</p><div class="chips"><span>原始采样</span><span>FLAC</span></div></div>
+                <div class="mode-body"><div class="mode-title"><strong>仅解密原始音频</strong></div><small>本地兼容解析</small><p>还原并校验原始编码音频，可直接保存。</p><div class="chips"><span>FLAC</span><span>OGG</span><span>MP3</span></div></div>
                 <span class="check-radio" aria-hidden="true"></span>
               </label>
             </fieldset>
@@ -78,7 +78,24 @@
             <p id="start-hint" class="start-hint">请先选择一段音频</p>
           </section>
         </div>
+        <details class="panel model-manager" id="model-manager">
+          <summary>模型管理 <span id="model-overview" aria-live="polite">正在检查</span></summary>
+          <form id="model-settings">
+            <label>模型目录 <input id="model-directory" type="text" autocomplete="off" placeholder="默认使用应用目录下的 models"></label>
+            <label>HTTP(S) 代理 <input id="model-proxy" type="text" autocomplete="off" placeholder="可选"></label>
+            <button class="download-link" type="submit">保存设置</button>
+          </form>
+          <p id="model-error" class="task-error" role="alert" hidden></p>
+          <div id="model-list"></div>
+        </details>
         <div id="alert" role="alert" class="alert" hidden></div>
+        <details id="ffmpeg-panel" class="panel model-manager">
+          <summary>FFmpeg 音频工具</summary>
+          <p id="ffmpeg-state" aria-live="polite">首次处理音频时检查</p>
+          <p>固定版本 n8.1.4-43-gfc652537fd，LGPL 共享版。<a id="ffmpeg-source" href="https://github.com/FFmpeg-Builds/FFmpeg-Builds/releases/tag/autobuild-2026-12-21-12-44">上游发布页</a>。下载沿用模型管理的代理设置。</p>
+          <button id="ffmpeg-download" class="download-link" type="button">同意从 GitHub 下载</button>
+          <form id="ffmpeg-import"><label>已有 FFmpeg 的 bin 目录 <input id="ffmpeg-directory" required></label><button class="download-link">使用目录</button></form>
+        </details>
         <section class="panel results-panel" aria-live="polite" id="results-panel">
           <div class="section-title result-heading"><span class="step">03</span><h2>分离结果</h2><span id="result-badge" class="result-badge">等待任务</span></div>
           <div id="empty-results" class="empty-state"><div class="empty-art" aria-hidden="true"><i></i><i></i><i></i><i></i><i></i><i></i><i></i></div><strong>还没有分离结果</strong><p>开始分离后，在这里查看进度、试听并下载音轨。</p></div>
@@ -91,9 +108,9 @@
             <p id="task-error" class="task-error" hidden></p>
             <div id="task-warning" class="task-warning" hidden></div>
             <div id="decoded-panel" class="decoded-panel" hidden>
-              <div class="decoded-info"><span class="decoded-icon">F</span><div><strong>已验证的原始 FLAC</strong><small id="decoded-details"></small></div></div>
-              <audio id="decoded-audio" controls preload="none" aria-label="试听解密后的 FLAC"></audio>
-              <a id="decoded-download" class="download-link">↓ 下载 FLAC</a>
+              <div class="decoded-info"><span class="decoded-icon" id="decoded-icon">F</span><div><strong id="decoded-title">已验证的原始音频</strong><small id="decoded-details"></small></div></div>
+              <audio id="decoded-audio" controls preload="none" aria-label="试听解密后的音频"></audio>
+              <a id="decoded-download" class="download-link">↓ 下载</a>
             </div>
             <div id="mix-player" class="mix-player" hidden>
               <div class="mix-heading">
@@ -123,7 +140,7 @@
         <div class="page-heading history-heading"><div><p class="eyebrow">TASK HISTORY</p><h1>历史任务</h1><p class="intro">查看已保存的分离记录，并重新打开音轨。</p></div><a class="secondary-button" href="#workspace">＋ 新建分离</a></div>
         <section class="panel history-panel"><div class="section-title"><h2>全部任务</h2><span class="muted" id="history-total">0 项</span></div><div id="history-list"></div></section>
       </section>
-      <footer>MusicSplit · BS-RoFormer / Demucs <span>分轨 WAV · 解密 FLAC · 采样级同步</span></footer>
+      <footer>MusicSplit · BS-RoFormer / Demucs <span>分轨 WAV · 原始音频解密 · 采样级同步</span></footer>
     </div>
   </main>
 </body>

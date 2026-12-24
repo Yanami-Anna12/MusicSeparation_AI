@@ -4,10 +4,32 @@ const $ = (id) => document.getElementById(id);
 const state = { file: null, fileKind: null, sourceUrl: null, mode: "two", jobs: [], selected: null, info: null, uploading: false, polling: false, renderedTracks: null, decodedPreviewJob: null };
 const activeStates = new Set(["uploading", "queued", "running"]);
 const statusLabels = { uploading: "上传中", queued: "等待启动", running: "处理中", completed: "已完成", failed: "失败" };
-const modes = { two: "人声 / 伴奏 · 2 轨", six: "多乐器分离 · 6 轨", decrypt: "仅解密 FLAC · 无损" };
+const modes = { two: "人声 / 伴奏 · 2 轨", six: "多乐器分离 · 6 轨", decrypt: "仅解密原始音频" };
 const stemNames = { vocals: "人声", instrumental: "伴奏", drums: "鼓", bass: "贝斯", guitar: "吉他", piano: "钢琴", other: "其他" };
 const stemIcons = { vocals: "V", instrumental: "I", drums: "D", bass: "B", guitar: "G", piano: "P", other: "O" };
-const extensions = /\.(wav|ogg|mp3|flac|mflac|m4a|opus|aac|aiff?)$/i;
+const plainExtensions = [".wav", ".ogg", ".mp3", ".flac", ".m4a", ".opus", ".aac", ".aiff", ".aif"];
+let encryptedExtensions = new Set([
+  ".qmc0", ".qmc2", ".qmc3", ".qmc4", ".qmc6", ".qmc8", ".qmcflac", ".qmcogg",
+  ".mflac", ".mflac0", ".mflac1", ".mflac2", ".mflaca", ".mflach", ".mflacl", ".mflacm",
+  ".mgg", ".mgg0", ".mgg1", ".mgg2", ".mgga", ".mggh", ".mggl", ".mggm",
+  ".mmp4", ".tkm", ".tm0", ".tm2", ".tm3", ".tm6",
+  ".bkcmp3", ".bkcm4a", ".bkcflac", ".bkcwav", ".bkcape", ".bkcogg", ".bkcwma",
+  ".666c6163", ".6d3461", ".6d7033", ".6f6767", ".776176",
+  ".ncm", ".kgm", ".kgma", ".vpr", ".kgg", ".kgm.flac", ".vpr.flac",
+]);
+
+function encryptedExtension(name) {
+  const lower = name.toLowerCase();
+  for (const suffix of [".kgm.flac", ".vpr.flac"]) {
+    if (lower.endsWith(suffix)) return suffix;
+  }
+  const suffix = lower.slice(lower.lastIndexOf("."));
+  return encryptedExtensions.has(suffix) ? suffix : null;
+}
+
+function updateFileAccept() {
+  $("file-input").accept = [...plainExtensions, ...encryptedExtensions].join(",");
+}
 let mixer = null;
 let scrubbing = false;
 let logJobId = null;
@@ -275,13 +297,13 @@ function refreshButton() {
   $("start-button").disabled = !state.file || !ready || state.uploading || active || !modelReady || !gpuReady;
   $("start-hint").textContent = state.uploading ? "正在上传音频…" :
     active ? "当前有任务正在处理" :
-    state.fileKind === "checking" ? "正在识别 MFLAC 格式…" :
-    state.fileKind === "unsupported" ? "当前 MFLAC 加密版本不受支持" :
-    !modelReady ? (state.mode === "decrypt" ? "当前系统不支持自动解密" : "所选模型文件缺失，请先下载模型") :
+    state.fileKind === "checking" ? "正在识别加密音频格式…" :
+    state.fileKind === "unsupported" ? "无法读取所选文件" :
+    !modelReady ? (state.mode === "decrypt" ? "当前系统不支持自动解密" : "请在模型管理中安装或重新导入所选模型") :
     !gpuReady ? "推理环境不可用，请检查运行日志" :
     !state.file ? "请先选择一段音频" :
-    state.mode === "decrypt" ? "输出无损 FLAC，不占用 GPU" :
-    state.fileKind === "musicex" ? "自动解密并校验后分轨" :
+    state.mode === "decrypt" ? "输出原始编码格式，不占用 GPU" :
+    ["musicex", "encrypted"].includes(state.fileKind) ? "自动解密并校验后分轨" :
     state.info?.gpu.device === "cpu" ? "使用 CPU 分轨，处理时间可能较长" : "优先使用 CUDA GPU 执行分离";
 }
 
@@ -311,8 +333,9 @@ function sourcePreview(file, type) {
 
 async function selectFile(file) {
   if (!file) return;
-  if (!extensions.test(file.name)) {
-    showAlert("不支持此音频格式，请选择 WAV、MP3、FLAC、OGG、M4A 或 MFLAC。");
+  const encrypted = encryptedExtension(file.name);
+  if (!encrypted && !plainExtensions.some(ext => file.name.toLowerCase().endsWith(ext))) {
+    showAlert("不支持所选文件格式。");
     return;
   }
   if (!file.size || file.size > 2 * 1024 ** 3) {
@@ -322,16 +345,17 @@ async function selectFile(file) {
   showAlert();
   resetSourcePreview();
   state.file = file;
-  const mflac = /\.mflac$/i.test(file.name);
-  state.fileKind = mflac ? "checking" : "normal";
-  $("mode-decrypt").hidden = !mflac;
-  if (!mflac && state.mode === "decrypt") chooseMode("two");
+  const qqAudio = encrypted?.startsWith(".mflac") || encrypted?.startsWith(".mgg");
+  const mgg = encrypted?.startsWith(".mgg");
+  state.fileKind = qqAudio ? "checking" : encrypted ? "encrypted" : "normal";
+  $("mode-decrypt").hidden = !encrypted;
+  if (!encrypted && state.mode === "decrypt") chooseMode("two");
   $("file-name").textContent = file.name;
-  $("file-size").textContent = humanSize(file.size) + (mflac ? " · 正在识别格式" : " · 待处理");
+  $("file-size").textContent = humanSize(file.size) + (qqAudio ? " · 正在识别格式" : encrypted ? " · 加密音频 · 待处理" : " · 待处理");
   $("selected-file").hidden = false;
   refreshButton();
-  if (!mflac) {
-    sourcePreview(file);
+  if (!qqAudio) {
+    if (!encrypted) sourcePreview(file);
     return;
   }
   try {
@@ -344,23 +368,23 @@ async function selectFile(file) {
     const tail = new Uint8Array(footer);
     const magic = String.fromCharCode(...tail.slice(-8));
     const version = tail.length === 16 ? new DataView(footer).getUint32(4, true) : 0;
-    if (head === "fLaC") {
-      state.fileKind = "plain-flac";
-      $("file-size").textContent = humanSize(file.size) + " · 普通 FLAC";
-      sourcePreview(file, "audio/flac");
+    if (head === (mgg ? "OggS" : "fLaC")) {
+      state.fileKind = mgg ? "plain-ogg" : "plain-flac";
+      $("file-size").textContent = humanSize(file.size) + (mgg ? " · 普通 OGG" : " · 普通 FLAC");
+      sourcePreview(file, mgg ? "audio/ogg" : "audio/flac");
     } else if (magic === "musicex\0" && version === 1) {
       state.fileKind = "musicex";
       $("file-size").textContent = humanSize(file.size) + " · MusicEx 加密 · 处理时自动解密";
       showAlert("开始处理时会读取本机 QQ 音乐当前登录会话，获取所选文件的密钥。请保持 QQ 音乐登录。", true);
     } else {
-      state.fileKind = "unsupported";
-      $("file-size").textContent = humanSize(file.size) + " · 无法识别的 MFLAC";
-      showAlert("此文件不是普通 FLAC，也不是支持的 MusicEx V1 格式。请选择其他文件。");
+      state.fileKind = "encrypted";
+      $("file-size").textContent = humanSize(file.size) + " · 加密音频 · 待处理";
+      showAlert("将尝试使用本地兼容解析器处理该版本。", true);
     }
   } catch {
     if (state.file !== file) return;
     state.fileKind = "unsupported";
-    showAlert("无法读取 MFLAC 文件，请重新选择。");
+    showAlert("无法读取 QQ 音乐文件，请重新选择。");
   }
   refreshButton();
 }
@@ -458,14 +482,18 @@ function renderDecodedAudio(job) {
     }
     return;
   }
+  const format = (decoded.format || "flac").toUpperCase();
+  $("decoded-title").textContent = "已验证的原始 " + format;
+  $("decoded-icon").textContent = format[0];
+  $("decoded-download").textContent = "↓ 下载 " + format;
   const details = [
     (decoded.sample_rate / 1000).toFixed(1) + " kHz",
-    decoded.bits_per_sample + " bit",
+    decoded.bits_per_sample ? decoded.bits_per_sample + " bit" : decoded.codec?.toUpperCase(),
     decoded.channels === 2 ? "立体声" : decoded.channels + " 声道",
     humanSize(decoded.size),
     decoded.source_pcm_md5_verified ? "原始 PCM 校验一致" : "完整解码通过",
   ];
-  $("decoded-details").textContent = details.join(" · ");
+  $("decoded-details").textContent = details.filter(Boolean).join(" · ");
   if (state.decodedPreviewJob !== job.id) {
     const url = "/api/jobs/" + job.id + "/decrypted";
     $("decoded-audio").src = url;
@@ -675,7 +703,15 @@ async function poll() {
   }
 }
 
-function upload() {
+async function upload() {
+  if (!state.file || $("start-button").disabled) return;
+  try {
+    if (!(await refreshFFmpeg()).ready) {
+      $("ffmpeg-panel").open = true;
+      $("ffmpeg-panel").scrollIntoView({behavior: "smooth"});
+      return;
+    }
+  } catch (error) { showAlert(error.message); return; }
   if (!state.file || $("start-button").disabled) return;
   const file = state.file;
   const mode = state.mode;
@@ -732,6 +768,11 @@ function route() {
 async function loadInfo() {
   try {
     state.info = await getJson("/api/info");
+    refreshModels();
+    if (Array.isArray(state.info.encrypted_extensions)) {
+      encryptedExtensions = new Set(state.info.encrypted_extensions);
+      updateFileAccept();
+    }
     const gpu = state.info.gpu;
     $("gpu-dot").className = "status-dot " + (gpu.usable ? "online" : "offline");
     $("gpu-state").textContent = gpu.available ? "NVIDIA GPU 已连接" : gpu.usable ? "CPU 模式已就绪" : "设备不可用";
@@ -745,6 +786,7 @@ async function loadInfo() {
 }
 
 $("file-input").addEventListener("change", (event) => selectFile(event.target.files[0]));
+updateFileAccept();
 $("clear-file").addEventListener("click", clearFile);
 const dropzone = $("dropzone");
 for (const event of ["dragenter", "dragover"]) {
@@ -817,3 +859,140 @@ route();
 loadInfo();
 poll();
 setInterval(poll, 1800);
+// Keep model transfers independent of the separation job and mixer state.
+let modelSnapshot;
+let modelRefreshBusy = false;
+const modelRows = new Map();
+
+function modelError(message) {
+  $("model-error").textContent = message;
+  $("model-error").hidden = !message;
+}
+
+async function postModel(path, body) {
+  const response = await fetch(`/api/models/${path}`, {
+    method: "POST", headers: {"X-MusicSep-Upload": "1"}, body,
+  });
+  const data = await response.json();
+  if (!response.ok) throw new Error(data.error);
+  renderModels(data);
+}
+
+function modelRow(kind) {
+  if (modelRows.has(kind)) return modelRows.get(kind);
+  const row = document.createElement("section");
+  row.className = "model-store-row";
+  const label = document.createElement("strong");
+  const details = document.createElement("small");
+  const source = document.createElement("code");
+  const feedback = document.createElement("small");
+  const progress = document.createElement("progress");
+  progress.setAttribute("aria-label", "模型传输进度");
+  const picker = document.createElement("input");
+  picker.type = "file";
+  picker.hidden = true;
+  picker.accept = kind === "two" ? ".ckpt" : ".th";
+  const actions = document.createElement("div");
+  actions.className = "model-actions";
+  function button(text, action) {
+    const control = document.createElement("button");
+    control.className = "download-link";
+    control.type = "button";
+    control.textContent = text;
+    control.addEventListener("click", action);
+    actions.append(control);
+    return control;
+  }
+  const perform = (action, body) => {
+    modelError("");
+    return postModel(`${kind}/${action}`, body).catch(error => modelError(error.message));
+  };
+  const importButton = button("导入权重", () => picker.click());
+  const download = button("下载", () => perform("download"));
+  const cancel = button("取消", () => perform("cancel"));
+  picker.addEventListener("change", () => {
+    const file = picker.files[0];
+    picker.value = "";
+    if (file) perform("import", file);
+  });
+  row.append(label, details, source, feedback, progress, actions, picker);
+  $("model-list").append(row);
+  const controls = {label, details, source, feedback, progress, download, cancel, importButton};
+  modelRows.set(kind, controls);
+  return controls;
+}
+
+function renderModels(snapshot) {
+  const first = !modelSnapshot;
+  const changed = first || modelSnapshot.directory !== snapshot.directory || modelSnapshot.proxy !== snapshot.proxy;
+  modelSnapshot = snapshot;
+  if (changed) {
+    $("model-directory").value = snapshot.directory;
+    $("model-proxy").value = snapshot.proxy;
+  }
+  let installed = 0;
+  for (const [kind, model] of Object.entries(snapshot.models)) {
+    const c = modelRow(kind);
+    const transfer = model.transfer;
+    const running = transfer.status === "running";
+    const ready = model.status === "ready";
+    installed += Number(ready);
+    if (state.info) state.info.models[kind] = ready;
+    c.label.textContent = `${model.name} · ${ready ? "已校验" : model.status === "invalid" ? "文件校验失败" : "未安装"}`;
+    c.details.textContent = `${model.filename} · ${(model.size / 1048576).toFixed(1)} MiB · ${model.license}`;
+    c.source.textContent = model.source;
+    c.feedback.textContent = running ? `${((transfer.received || 0) / 1048576).toFixed(1)} MiB 已传输 · ${((transfer.speed || 0) / 1048576).toFixed(1)} MiB/s · 剩余 ${((model.size - (transfer.received || 0)) / 1048576).toFixed(1)} MiB` :
+      transfer.error || (transfer.status === "cancelled" ? "已取消" : "");
+    c.progress.hidden = !running;
+    c.progress.max = model.size;
+    c.progress.value = transfer.received || 0;
+    c.importButton.disabled = running || ready;
+    c.download.hidden = !model.can_download;
+    c.download.disabled = running || ready;
+    c.download.textContent = ["failed", "cancelled"].includes(transfer.status) ? "重试下载" : "下载";
+    c.cancel.hidden = !running;
+  }
+  $("model-overview").textContent = `${installed} / 2 已安装`;
+  refreshButton();
+}
+
+async function refreshModels() {
+  if (modelRefreshBusy) return;
+  modelRefreshBusy = true;
+  try { renderModels(await getJson("/api/models")); }
+  catch (error) { modelError(error.message); }
+  finally { modelRefreshBusy = false; }
+}
+
+$("model-settings").addEventListener("submit", event => {
+  event.preventDefault();
+  modelError("");
+  postModel("settings", JSON.stringify({directory: $("model-directory").value, proxy: $("model-proxy").value}))
+    .catch(error => modelError(error.message));
+});
+setInterval(refreshModels, 1500);
+
+async function refreshFFmpeg() {
+  const info = await getJson("/api/ffmpeg");
+  const task = info.transfer;
+  $("ffmpeg-download").disabled = info.ready || task.status === "running";
+  $("ffmpeg-state").textContent = info.ready ? `${info.version} · ${info.directory}` :
+    task.status === "running" ? `${humanSize(task.received)} / ${humanSize(info.size)} · ${humanSize(task.speed)}/s` :
+    task.error || "找不到兼容的 FFmpeg。可下载固定版本，或指定已有目录。";
+  return info;
+}
+
+async function ffmpegAction(action, body = "") {
+  try {
+    const response = await fetch(`/api/ffmpeg/${action}`, {method: "POST", headers: {"X-MusicSep-Upload": "1"}, body});
+    if (!response.ok) throw new Error((await response.json()).error);
+    await refreshFFmpeg();
+  } catch (error) { $("ffmpeg-state").textContent = error.message; }
+}
+
+$("ffmpeg-download").addEventListener("click", () => ffmpegAction("download"));
+$("ffmpeg-import").addEventListener("submit", event => {
+  event.preventDefault();
+  ffmpegAction("import", $("ffmpeg-directory").value);
+});
+setInterval(() => { if ($("ffmpeg-panel").open) refreshFFmpeg().catch(() => {}); }, 1500);

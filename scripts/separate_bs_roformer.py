@@ -18,6 +18,7 @@ from pathlib import Path
 from typing import Any
 
 import numpy as np
+import soundfile as sf
 import torch
 import yaml
 
@@ -243,6 +244,16 @@ def main() -> int:
     )
     decoded_stats = audio_stats(decoded_path)
     decoded_stats.pop("waveform", None)
+    if not decoded_stats["all_finite"]:
+        raise PipelineError("Decoded input contains NaN or Inf samples.")
+    silent_input = not np.any(load_wav(decoded_path)[0]) if decoded_stats["peak"] == 0 else False
+    model_input = decoded_path
+    chunk_frames = config_data["audio"]["hop_length"] * (config_data["inference"]["dim_t"] - 1)
+    pad_frames = max(0, chunk_frames - decoded_stats["frames"]) if not silent_input else 0
+    if pad_frames:
+        data, rate = load_wav(decoded_path)
+        model_input = run_dir / "source_padded.wav"
+        sf.write(model_input, np.pad(data, ((0, pad_frames), (0, 0))), rate, subtype="FLOAT")
     decode_seconds = time.perf_counter() - decode_started
     logger.info(
         "Decoded: %s Hz, %s ch, %.3f s, %s (%.2f s)",
@@ -328,7 +339,10 @@ def main() -> int:
             sampler = GpuSampler(pid=os.getpid(), interval_seconds=3.0)
             sampler.start()
         separate_started = time.perf_counter()
-        output_files = separator.separate(str(decoded_path))
+        if not silent_input:
+            output_files = separator.separate(str(model_input))
+        else:
+            logger.info("Decoded samples are exactly zero; emitting two aligned silent stems without inference.")
         if use_cuda:
             torch.cuda.synchronize()
         separate_seconds = time.perf_counter() - separate_started
@@ -345,10 +359,19 @@ def main() -> int:
         if sampler is not None:
             sampler.stop()
 
-    stems = find_stem_outputs(output_files, raw_dir)
-    logger.info("Detected stems: %s", {name: str(path) for name, path in stems.items()})
-    publish_wav_atomic(stems["vocals"], vocals_path)
-    publish_wav_atomic(stems["instrumental"], instrumental_path)
+    if silent_input:
+        for target in (vocals_path, instrumental_path):
+            sf.write(target, np.zeros((decoded_stats["frames"], 2), dtype=np.int16), 44100, subtype="PCM_16")
+    else:
+        stems = find_stem_outputs(output_files, raw_dir)
+        logger.info("Detected stems: %s", {name: str(path) for name, path in stems.items()})
+        for stem, target in (("vocals", vocals_path), ("instrumental", instrumental_path)):
+            if pad_frames:
+                raw = stems[stem]
+                data, rate = sf.read(raw, dtype="int16", always_2d=True)
+                sf.write(target, data[:decoded_stats["frames"]], rate, subtype="PCM_16")
+            else:
+                publish_wav_atomic(stems[stem], target)
 
     vocals_stats = audio_stats(vocals_path)
     vocals_stats.pop("waveform", None)
@@ -408,9 +431,12 @@ def main() -> int:
         "model_parameter_count_positive": parameter_count > 0,
         **({"cuda_memory_allocated": peak_allocated_mib > 1} if use_cuda else {}),
         "two_stems_exported": vocals_path.is_file() and instrumental_path.is_file(),
-        "vocals_not_silent": vocals_stats["rms"] > 1e-5,
-        "instrumental_not_silent": instrumental_stats["rms"] > 1e-5,
+        "silence_consistent_with_input": (decoded_stats["rms"] > 1e-5) == (
+            max(vocals_stats["rms"], instrumental_stats["rms"]) > 1e-5
+        ),
         "audio_finite": bool(vocals_stats["all_finite"] and instrumental_stats["all_finite"]),
+        "no_clipping": not (vocals_stats["clipping_samples"] or instrumental_stats["clipping_samples"]),
+        "aligned_nonempty_frames": vocals_stats["frames"] == instrumental_stats["frames"] == decoded_stats["frames"] > 0,
         "input_unchanged": input_unchanged,
         **duration_checks,
     }
@@ -448,6 +474,8 @@ def main() -> int:
             "probe": {key: value for key, value in decoded_probe.items() if key not in {"raw", "path"}},
             "stats": decoded_stats,
             "decode_seconds": round(decode_seconds, 3),
+            "zero_input_no_inference": silent_input,
+            "model_padding_frames": pad_frames,
         },
         "outputs": {
             "vocals": {

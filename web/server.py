@@ -5,6 +5,7 @@ from __future__ import annotations
 import argparse
 import json
 import mimetypes
+import os
 import re
 import socket
 import subprocess
@@ -23,12 +24,16 @@ from urllib.request import urlopen
 
 ROOT = Path(__file__).resolve().parents[1]
 WEB_DIR = Path(__file__).resolve().parent
+sys.path.insert(0, str(ROOT / "scripts"))
+from audio_formats import ENCRYPTED_EXTENSIONS, encrypted_extension
+from model_manager import MODELS, ModelStore
+from ffmpeg_manager import FFmpegStore
 MODES = {
     "two": ("vocals", "instrumental"),
     "six": ("vocals", "drums", "bass", "guitar", "piano", "other"),
     "decrypt": (),
 }
-EXTENSIONS = {".wav", ".ogg", ".mp3", ".flac", ".mflac", ".m4a", ".opus", ".aac", ".aiff", ".aif"}
+EXTENSIONS = {".wav", ".ogg", ".mp3", ".flac", ".m4a", ".opus", ".aac", ".aiff", ".aif"}
 ACTIVE = {"uploading", "queued", "running"}
 MAX_UPLOAD = 2 * 1024**3
 JOB_ID = re.compile(r"[0-9a-f]{32}")
@@ -133,11 +138,11 @@ class JobStore:
         return path, decoded["name"]
 
 
-def consume_process(store: JobStore, job_id: str, args: list[str], log, *, verification: bool = False) -> None:
+def consume_process(store: JobStore, job_id: str, args: list[str], log, *, verification: bool = False, env=None) -> None:
     command = [sys.executable, "-E", "-B", "-u", *args]
     failure_message = None
     with subprocess.Popen(
-        command, cwd=ROOT, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
+        command, cwd=ROOT, env=env, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
         text=True, encoding="utf-8", errors="replace", bufsize=1,
     ) as child:
         assert child.stdout is not None
@@ -178,54 +183,66 @@ def consume_process(store: JobStore, job_id: str, args: list[str], log, *, verif
         raise RuntimeError(failure_message or f"处理脚本退出，错误代码 {code}。请展开运行日志查看详细原因。")
 
 
-def process_job(store: JobStore, job_id: str, source: Path) -> None:
+def process_job(store: JobStore, job_id: str, source: Path, model_dir: Path | None = None, ffmpeg=None) -> None:
+    env = dict(os.environ)
+    if ffmpeg:
+        env["PATH"] = str(ffmpeg) + os.pathsep + env.get("PATH", "")
+    def run(*args, **kwargs):
+        return consume_process(*args, env=env, **kwargs)
     job = store.detail(job_id)
     directory = store.path(job_id)
     result_root = directory / "result"
     try:
         store.update(job_id, status="running", progress=5, stage="正在检查音频与模型")
         with (directory / "console.log").open("w", encoding="utf-8") as log:
-            if source.suffix.lower() == ".mflac":
-                target = source.with_suffix(".flac")
+            input_extension = encrypted_extension(source.name)
+            if input_extension:
                 report_path = directory / "decryption.json"
-                consume_process(store, job_id, [
-                    str(ROOT / "scripts" / "decrypt_mflac.py"),
-                    "--input", str(source), "--output", str(target),
+                run(store, job_id, [
+                    str(ROOT / "scripts" / "decrypt_audio.py"),
+                    "--input", str(source), "--output-dir", str(directory),
                     "--report", str(report_path),
                 ], log)
                 report = json.loads(report_path.read_text(encoding="utf-8"))
-                if report.get("full_decode_passed") is not True or not target.is_file():
-                    raise RuntimeError("未得到经过完整验证的 FLAC 文件。")
+                target = (directory / report["path"]).resolve()
+                if (report.get("full_decode_passed") is not True
+                        or target.parent != directory.resolve() or not target.is_file()):
+                    raise RuntimeError("未得到经过完整验证的音频文件。")
+                extension = target.suffix.lower()
+                original_name = job["name"][:-len(input_extension)]
                 decoded = {
                     **report, "path": target.name,
-                    "name": Path(job["name"]).with_suffix(".flac").name,
+                    "name": original_name + extension,
                 }
                 store.update(job_id, decoded_audio=decoded)
                 source = target
                 if job["mode"] == "decrypt":
                     store.update(
-                        job_id, status="completed", progress=100, stage="无损 FLAC 解密完成",
-                        validation="FLAC_VERIFIED",
+                        job_id, status="completed", progress=100,
+                        stage=f"{extension[1:].upper()} 解密完成",
+                        validation=f"{extension[1:].upper()}_VERIFIED",
                     )
                     return
             if job["mode"] == "two":
-                consume_process(store, job_id, [
+                run(store, job_id, [
                     str(ROOT / "scripts" / "separate_bs_roformer.py"),
                     "--input", str(source), "--output-root", str(result_root),
+                    "--model-dir", str(model_dir),
                 ], log)
                 result = Path((result_root / "LATEST_RUN.txt").read_text(encoding="utf-8").strip()).resolve()
                 if not result.is_relative_to(result_root.resolve()):
                     raise RuntimeError("输出目录异常。")
                 store.update(job_id, progress=94, stage="正在独立验证双轨结果")
-                consume_process(store, job_id, [
+                run(store, job_id, [
                     str(ROOT / "scripts" / "verify_outputs.py"),
                     "--run-dir", str(result), "--log", str(directory / "verification.log"),
                 ], log, verification=True)
                 verification = result / "verification.json"
             else:
-                consume_process(store, job_id, [
+                run(store, job_id, [
                     str(ROOT / "scripts" / "phase02" / "run_full.py"),
                     "--output-dir", str(result_root), str(source),
+                    "--model-dir", str(model_dir),
                 ], log)
                 result = result_root
                 verification = result / "full_run_verification.json"
@@ -272,6 +289,8 @@ class WebServer(ThreadingHTTPServer):
         super().__init__(address, Handler)
         try:
             self.store = store if isinstance(store, JobStore) else JobStore(store)
+            self.models = ModelStore(ROOT)
+            self.ffmpeg = FFmpegStore(ROOT)
         except Exception:
             self.server_close()
             raise
@@ -327,7 +346,7 @@ class Handler(BaseHTTPRequestHandler):
                 return self.invalid_range(size)
             status = HTTPStatus.PARTIAL_CONTENT
         self.send_response(status)
-        content_type = {"wav": "audio/wav", "flac": "audio/flac"}.get(path.suffix.lower()[1:]) or mimetypes.guess_type(path.name)[0] or "application/octet-stream"
+        content_type = {"wav": "audio/wav", "flac": "audio/flac", "ogg": "audio/ogg"}.get(path.suffix.lower()[1:]) or mimetypes.guess_type(path.name)[0] or "application/octet-stream"
         self.send_header("Content-Type", content_type)
         self.send_header("Content-Length", str(end - start + 1))
         self.send_header("Accept-Ranges", "bytes")
@@ -368,13 +387,17 @@ class Handler(BaseHTTPRequestHandler):
         if parsed.path in {"/", "/index.html", "/style.css", "/app.js"}:
             filename = "index.html" if parsed.path == "/" else parsed.path[1:]
             return self.serve_file(WEB_DIR / filename)
+        if parsed.path == "/api/models":
+            return self.reply(self.server.models.snapshot())
+        if parsed.path == "/api/ffmpeg":
+            return self.reply(self.server.ffmpeg.status())
         if parsed.path == "/api/info":
             return self.reply({
                 "app": "MusicSeparation_AI",
+                "encrypted_extensions": sorted(ENCRYPTED_EXTENSIONS),
                 "gpu": gpu_info(),
                 "models": {
-                    "two": (ROOT / "models" / "model_bs_roformer_ep_317_sdr_12.9755.ckpt").is_file(),
-                    "six": (ROOT / "models" / "phase02_demucs" / "5c90dfd2-34c22ccb.th").is_file(),
+                    **{kind: self.server.models.status(kind)["status"] == "ready" for kind in MODELS},
                     "decrypt": sys.platform == "win32",
                 },
             })
@@ -403,26 +426,50 @@ class Handler(BaseHTTPRequestHandler):
         if origin and origin not in {f"http://127.0.0.1:{self.server.server_port}", f"http://localhost:{self.server.server_port}"}:
             return self.error("请求来源无效。", HTTPStatus.FORBIDDEN)
         parsed = urlsplit(self.path)
+        if parsed.path in {"/api/ffmpeg/download", "/api/ffmpeg/import"}:
+            try:
+                if parsed.path.endswith("/download"):
+                    self.server.ffmpeg.start(self.server.models.proxy)
+                else:
+                    length = int(self.headers.get("Content-Length", "0"))
+                    if not 0 < length <= 16384:
+                        return self.error("目录设置无效。")
+                    self.server.ffmpeg.configure(self.rfile.read(length).decode("utf-8"))
+            except (OSError, ValueError) as exc:
+                return self.error(str(exc))
+            return self.reply(self.server.ffmpeg.status())
+        if parsed.path.startswith("/api/models/"):
+            return self.post_model(parsed.path)
         if parsed.path != "/api/jobs":
             return self.error("接口不存在。", HTTPStatus.NOT_FOUND)
         query = parse_qs(parsed.query)
         mode = query.get("mode", [""])[0]
         name = query.get("name", [""])[0]
-        extension = Path(name).suffix.lower()
+        encrypted = encrypted_extension(name)
+        extension = encrypted or Path(name).suffix.lower()
         try:
             size = int(self.headers.get("Content-Length", "0"))
         except ValueError:
             return self.error("音频大小无效。")
-        if mode not in MODES or not name or extension not in EXTENSIONS:
+        if mode not in MODES or not name or (not encrypted and extension not in EXTENSIONS):
             return self.error("请选择支持的音频格式和分离模式。")
-        if mode == "decrypt" and extension != ".mflac":
-            return self.error("仅解密模式需要选择 MFLAC 文件。")
+        if mode == "decrypt" and not encrypted:
+            return self.error("仅解密模式需要选择受支持的加密音乐文件。")
         if not 0 < size <= MAX_UPLOAD:
             return self.error("音频需小于 2 GB 且不能为空。")
-        try:
-            job = self.server.store.create(name[:255], mode, size)
-        except RuntimeError as exc:
-            return self.error(str(exc), HTTPStatus.CONFLICT)
+        ffmpeg, _ = self.server.ffmpeg.discover()
+        if ffmpeg is None:
+            return self.error("请先下载 FFmpeg 或指定已安装的 FFmpeg 目录。", HTTPStatus.CONFLICT)
+        with self.server.models.lock:
+            model_dir = None
+            if mode in MODELS:
+                if self.server.models.status(mode)["status"] != "ready":
+                    return self.error("所选模型缺失或校验失败，请先在模型管理中导入。", HTTPStatus.CONFLICT)
+                model_dir = self.server.models.model_dir(mode)
+            try:
+                job = self.server.store.create(name[:255], mode, size)
+            except RuntimeError as exc:
+                return self.error(str(exc), HTTPStatus.CONFLICT)
         source = self.server.store.path(job["id"]) / f"source{extension}"
         try:
             with source.open("xb") as stream:
@@ -437,8 +484,40 @@ class Handler(BaseHTTPRequestHandler):
             self.server.store.update(job["id"], status="failed", stage="上传失败", error=str(exc))
             return self.error("音频上传失败，请重试。")
         self.server.store.update(job["id"], status="queued", stage="已上传，等待启动", progress=2)
-        threading.Thread(target=process_job, args=(self.server.store, job["id"], source), daemon=True).start()
+        threading.Thread(target=process_job, args=(self.server.store, job["id"], source, model_dir, ffmpeg), daemon=True).start()
         self.reply({"id": job["id"]}, HTTPStatus.ACCEPTED)
+
+    def post_model(self, path):
+        models = self.server.models
+        parts = path.strip("/").split("/")
+        try:
+            if parts == ["api", "models", "settings"]:
+                size = int(self.headers.get("Content-Length", "0"))
+                if not 0 < size <= 16384:
+                    return self.error("模型设置大小无效。")
+                data = json.loads(self.rfile.read(size))
+                if not isinstance(data, dict) or not all(isinstance(data.get(key), str) for key in ("directory", "proxy")):
+                    return self.error("模型设置无效。")
+                with models.lock:
+                    if any(job["status"] in ACTIVE for job in self.server.store.list()):
+                        return self.error("请等待分离任务完成后再修改模型设置。", HTTPStatus.CONFLICT)
+                    models.configure(data["directory"], data["proxy"])
+            elif len(parts) == 4 and parts[2] in MODELS:
+                kind, action = parts[2:]
+                if action == "import":
+                    self.connection.settimeout(30)
+                    models.import_weight(kind, self.rfile, int(self.headers.get("Content-Length", "0")))
+                elif action == "download":
+                    models.download(kind)
+                elif action == "cancel":
+                    models.cancel(kind)
+                else:
+                    return self.error("模型操作不存在。", HTTPStatus.NOT_FOUND)
+            else:
+                return self.error("模型接口不存在。", HTTPStatus.NOT_FOUND)
+        except (ValueError, OSError) as exc:
+            return self.error(str(exc))
+        self.reply(models.snapshot())
 
 
 def main():
