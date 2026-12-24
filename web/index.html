@@ -1,0 +1,130 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="theme-color" content="#101218">
+  <title>Music Separation · 音乐分轨</title>
+  <link rel="stylesheet" href="/style.css">
+  <script src="/app.js" defer></script>
+</head>
+<body>
+  <aside class="sidebar">
+    <a class="brand" href="#workspace">
+      <span class="brand-icon" aria-hidden="true"><i></i><i></i><i></i><i></i><i></i></span>
+      <span>Music<span class="brand-accent">Split</span><small>音乐分轨工作台</small></span>
+    </a>
+    <div class="nav-label">工作空间</div>
+    <nav aria-label="主导航">
+      <a class="nav-link active" href="#workspace" id="nav-workspace"><span aria-hidden="true">◫</span> 分轨工作台</a>
+      <a class="nav-link" href="#history" id="nav-history"><span aria-hidden="true">◷</span> 历史任务 <b id="history-count">0</b></a>
+    </nav>
+    <div class="sidebar-bottom">
+      <div class="device-card">
+        <div class="device-heading"><span class="status-dot" id="gpu-dot"></span> <span id="gpu-state">正在检测设备</span></div>
+        <span class="device-name" id="gpu-name">CUDA / NVIDIA</span>
+        <span class="device-memory" id="gpu-memory"></span>
+      </div>
+      <p>仅在本机运行 · 音频保存在本地</p>
+    </div>
+  </aside>
+  <main>
+    <header class="topbar"><span>工作空间 <span class="subtle">/</span> <strong id="breadcrumb">分轨工作台</strong></span><span class="local-tag"><i></i> 本地工作区</span></header>
+    <div class="content">
+      <section id="workspace">
+        <div class="page-heading">
+          <div><p class="eyebrow">AI AUDIO SEPARATION</p><h1>分离你的音乐</h1><p class="intro">本地无损音频导入与 AI 分轨，将混音歌曲拆分成独立音轨。</p></div>
+        </div>
+        <div class="workspace-grid">
+          <section class="panel source-panel">
+            <div class="section-title"><span class="step">01</span><h2>选择音频</h2></div>
+            <label id="dropzone" class="dropzone" for="file-input">
+              <input id="file-input" type="file" accept=".wav,.ogg,.mp3,.flac,.mflac,.m4a,.opus,.aac,.aiff,.aif" hidden>
+              <span class="upload-symbol" aria-hidden="true">↑</span>
+              <strong>将音频拖放到这里</strong>
+              <span>或点击选择本地文件</span>
+              <span class="format-line">WAV · MP3 · FLAC · OGG · M4A · MFLAC</span>
+            </label>
+            <div class="selected-file" id="selected-file" hidden>
+              <div class="file-info"><span class="file-icon" aria-hidden="true">♫</span><div><strong id="file-name"></strong><span id="file-size"></span></div><button class="icon-button" id="clear-file" aria-label="移除已选音频">×</button></div>
+              <audio id="source-audio" controls preload="metadata" hidden></audio>
+            </div>
+            <div class="notice"><span aria-hidden="true">ⓘ</span> 文件保存在本地，最大支持 2 GB。支持 QQ 音乐 MusicEx V1 解密。</div>
+          </section>
+          <section class="panel model-panel">
+            <div class="section-title"><span class="step">02</span><h2>选择分离模式</h2></div>
+            <fieldset class="mode-list">
+              <legend class="sr-only">分离模式</legend>
+              <label class="mode-card selected">
+                <input type="radio" name="mode" value="two" checked>
+                <div class="mode-art two" aria-hidden="true"><span></span><span></span></div>
+                <div class="mode-body"><div class="mode-title"><strong>人声 / 伴奏</strong><span class="stem-count">2 轨</span></div><small>BS-RoFormer</small><p>独立提取人声与伴奏，适合制作伴奏和清唱。</p><div class="chips"><span>人声</span><span>伴奏</span></div></div>
+                <span class="check-radio" aria-hidden="true"></span>
+              </label>
+              <label class="mode-card">
+                <input type="radio" name="mode" value="six">
+                <div class="mode-art six" aria-hidden="true"><span></span><span></span><span></span><span></span><span></span><span></span></div>
+                <div class="mode-body"><div class="mode-title"><strong>多乐器分离</strong><span class="stem-count">6 轨</span></div><small>Demucs · htdemucs_6s</small><p>提取六种音源，适合编曲分析与后期混音。</p><div class="chips"><span>人声</span><span>鼓</span><span>贝斯</span><span>吉他</span><span>钢琴</span><span>其他</span></div></div>
+                <span class="check-radio" aria-hidden="true"></span>
+              </label>
+              <label class="mode-card" id="mode-decrypt" hidden>
+                <input type="radio" name="mode" value="decrypt">
+                <div class="mode-art decrypt" aria-hidden="true"><span>F</span></div>
+                <div class="mode-body"><div class="mode-title"><strong>仅解密 FLAC</strong><span class="stem-count">无损</span></div><small>QM Unlock · MusicEx V1</small><p>还原并校验原始无损音频，不执行 GPU 分轨。</p><div class="chips"><span>原始采样</span><span>FLAC</span></div></div>
+                <span class="check-radio" aria-hidden="true"></span>
+              </label>
+            </fieldset>
+            <button id="start-button" class="primary-button" disabled><span aria-hidden="true">▶</span> 开始分离</button>
+            <p id="start-hint" class="start-hint">请先选择一段音频</p>
+          </section>
+        </div>
+        <div id="alert" role="alert" class="alert" hidden></div>
+        <section class="panel results-panel" aria-live="polite" id="results-panel">
+          <div class="section-title result-heading"><span class="step">03</span><h2>分离结果</h2><span id="result-badge" class="result-badge">等待任务</span></div>
+          <div id="empty-results" class="empty-state"><div class="empty-art" aria-hidden="true"><i></i><i></i><i></i><i></i><i></i><i></i><i></i></div><strong>还没有分离结果</strong><p>开始分离后，在这里查看进度、试听并下载音轨。</p></div>
+          <div id="task-results" hidden>
+            <div class="task-summary">
+              <div class="task-title"><span id="task-mode" class="task-mode"></span><h3 id="task-name"></h3><p id="task-stage"></p></div>
+              <div id="task-percent" class="task-percent">0%</div>
+            </div>
+            <div class="progress-track" id="progress-track" role="progressbar" aria-label="分离进度" aria-valuemin="0" aria-valuemax="100" aria-valuenow="0"><div id="progress-fill"></div></div>
+            <p id="task-error" class="task-error" hidden></p>
+            <div id="task-warning" class="task-warning" hidden></div>
+            <div id="decoded-panel" class="decoded-panel" hidden>
+              <div class="decoded-info"><span class="decoded-icon">F</span><div><strong>已验证的原始 FLAC</strong><small id="decoded-details"></small></div></div>
+              <audio id="decoded-audio" controls preload="none" aria-label="试听解密后的 FLAC"></audio>
+              <a id="decoded-download" class="download-link">↓ 下载 FLAC</a>
+            </div>
+            <div id="mix-player" class="mix-player" hidden>
+              <div class="mix-heading">
+                <div><strong>多轨同步试听</strong><span id="mix-count" class="mix-count">已选择 0 轨</span></div>
+                <label class="mix-select-all"><input type="checkbox" id="mix-select-all"> 全选</label>
+              </div>
+              <div class="mix-controls">
+                <button id="mix-play" class="mix-play" type="button" disabled>▶ 播放所选</button>
+                <button id="mix-restart" class="mix-restart" type="button" aria-label="回到起点">↺</button>
+                <div class="mix-timeline">
+                  <input id="mix-seek" type="range" min="0" max="0" step="1" value="0" aria-label="同步播放进度（采样位置）">
+                  <span id="mix-time">0:00.000 / 0:00.000</span>
+                </div>
+              </div>
+              <div class="mix-meta">
+                <label class="mix-master">总音量 <input id="mix-master" type="range" min="0" max="100" value="55" aria-label="总音量"> <span id="mix-master-value">55%</span></label>
+                <span id="mix-sample" class="mix-sample"></span>
+              </div>
+              <p id="mix-hint" class="mix-hint">首次播放需载入全部音轨，之后勾选即可精确同步加入。</p>
+            </div>
+            <div id="tracks" class="tracks"></div>
+            <details id="logs" class="logs"><summary>运行日志</summary><pre id="log-output"></pre><button id="log-resume" class="secondary-button" type="button" hidden>跳到最新日志 ↓</button></details>
+          </div>
+        </section>
+      </section>
+      <section id="history" hidden>
+        <div class="page-heading history-heading"><div><p class="eyebrow">TASK HISTORY</p><h1>历史任务</h1><p class="intro">查看已保存的分离记录，并重新打开音轨。</p></div><a class="secondary-button" href="#workspace">＋ 新建分离</a></div>
+        <section class="panel history-panel"><div class="section-title"><h2>全部任务</h2><span class="muted" id="history-total">0 项</span></div><div id="history-list"></div></section>
+      </section>
+      <footer>MusicSplit · BS-RoFormer / Demucs <span>分轨 WAV · 解密 FLAC · 采样级同步</span></footer>
+    </div>
+  </main>
+</body>
+</html>

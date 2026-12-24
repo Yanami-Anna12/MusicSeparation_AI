@@ -1,0 +1,53 @@
+# Generated / local artifacts
+.idea/
+__pycache__/
+*.py[cod]
+.pkg_inspect/
+*.part
+dist/
+runtime/
+tools/
+MusicSplit.exe
+_deps/
+log/
+*.zip
+*.wav
+*.flac
+*.mflac
+*.mp3
+*.ogg
+*.m4a
+*.aac
+*.opus
+*.aiff
+*.aif
+.env
+.env.*
+
+# Large or user-owned data
+input/*
+!input/.gitkeep
+output/
+models/*.ckpt
+models/*.part
+models/*.pth
+models/*.onnx
+models/phase02_demucs/*.th
+logs/*.log
+logs/*.json
+*.pkf
+
+# Keep documentation, code and small model metadata
+!scripts/
+!docs/
+!logs/
+!README.md
+!requirements.txt
+!requirements.lock.txt
+!models/*.yaml
+!models/*.json
+
+# Keep the experiment report, not captured audio or per-run artifacts.
+!experiments/phase03_wasapi_capture/output/
+experiments/phase03_wasapi_capture/output/*
+!experiments/phase03_wasapi_capture/output/PHASE01_WASAPI_CAPTURE_REPORT.md

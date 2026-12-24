@@ -1,0 +1,376 @@
+using System;
+using System.Diagnostics;
+using System.Drawing;
+using System.IO;
+using System.Net;
+using System.Runtime.InteropServices;
+using System.Security.Cryptography;
+using System.Text;
+using System.Text.RegularExpressions;
+using System.Threading;
+using System.Threading.Tasks;
+using System.Windows.Forms;
+using Microsoft.Web.WebView2.Core;
+using Microsoft.Web.WebView2.WinForms;
+
+internal static class Program
+{
+    [STAThread]
+    private static void Main(string[] args)
+    {
+        bool cpu = Array.IndexOf(args, "--cpu") >= 0;
+        string root = AppDomain.CurrentDomain.BaseDirectory;
+        string webViewFiles = Path.Combine(root, "tools", "webview2");
+        Environment.SetEnvironmentVariable("PATH", webViewFiles + ";" + Environment.GetEnvironmentVariable("PATH"));
+        string key;
+        using (SHA256 hash = SHA256.Create())
+            key = Convert.ToBase64String(hash.ComputeHash(Encoding.UTF8.GetBytes(root.ToUpperInvariant())));
+        bool created;
+        using (Mutex mutex = new Mutex(true, "Local\\MusicSplit-" + key.Replace('/', '_'), out created))
+        {
+            if (!created)
+            {
+                MessageBox.Show("MusicSplit 已在运行，请使用当前启动窗口。", "MusicSplit", MessageBoxButtons.OK, MessageBoxIcon.Information);
+                return;
+            }
+            Application.EnableVisualStyles();
+            Application.SetCompatibleTextRenderingDefault(false);
+            Application.Run(new Launcher(root, cpu, key.Replace('/', '_').Replace('+', '-').TrimEnd('=')));
+        }
+    }
+}
+
+internal sealed class Launcher : Form
+{
+    private readonly string root;
+    private readonly bool cpu;
+    private readonly string profileKey;
+    private readonly Label status = new Label();
+    private readonly object logLock = new object();
+    private WebView2 workspace;
+    private Process backend;
+    private ProcessJob processJob;
+    private string url;
+    private bool closing;
+
+    public Launcher(string root, bool cpu, string profileKey)
+    {
+        this.root = root;
+        this.cpu = cpu;
+        this.profileKey = profileKey;
+        Text = "MusicSplit 音频分轨";
+        Icon = System.Drawing.Icon.ExtractAssociatedIcon(Application.ExecutablePath);
+        StartPosition = FormStartPosition.CenterScreen;
+        ClientSize = new Size(1260, 840);
+        MinimumSize = new Size(800, 600);
+        AutoScaleMode = AutoScaleMode.Dpi;
+        BackColor = Color.FromArgb(16, 18, 24);
+        Font = new Font("Microsoft YaHei UI", 9F);
+
+        status.Dock = DockStyle.Fill;
+        status.TextAlign = ContentAlignment.MiddleCenter;
+        status.ForeColor = Color.FromArgb(234, 237, 245);
+        status.BackColor = BackColor;
+        status.Font = new Font(Font.FontFamily, 13F);
+        status.Text = "正在启动 MusicSplit……";
+        Controls.Add(status);
+        Shown += async delegate { await StartApplication(); };
+    }
+
+    private async Task StartApplication()
+    {
+        try
+        {
+            Directory.CreateDirectory(Path.Combine(root, "logs"));
+            File.WriteAllText(LogPath, "MusicSplit startup " + DateTime.Now.ToString("s") + Environment.NewLine, Encoding.UTF8);
+            await EnsureWebViewRuntime();
+            if (closing) return;
+
+            string profile = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),
+                "MusicSplit", "WebView2", profileKey);
+            workspace = new WebView2 { Dock = DockStyle.Fill, DefaultBackgroundColor = BackColor };
+            Controls.Add(workspace);
+            status.BringToFront();
+            CoreWebView2Environment environment = await CoreWebView2Environment.CreateAsync(null, profile);
+            if (closing) return;
+            await workspace.EnsureCoreWebView2Async(environment);
+            if (closing) return;
+
+            CoreWebView2 core = workspace.CoreWebView2;
+            core.Settings.IsStatusBarEnabled = false;
+            core.Settings.AreDefaultContextMenusEnabled = false;
+            core.Settings.AreDevToolsEnabled = false;
+            core.NavigationStarting += delegate(object sender, CoreWebView2NavigationStartingEventArgs args)
+            {
+                if (!IsWorkspaceAddress(args.Uri)) args.Cancel = true;
+            };
+            core.NewWindowRequested += delegate(object sender, CoreWebView2NewWindowRequestedEventArgs args) { args.Handled = true; };
+            core.DownloadStarting += OnDownloadStarting;
+            core.NavigationCompleted += delegate(object sender, CoreWebView2NavigationCompletedEventArgs args)
+            {
+                if (closing) return;
+                if (args.IsSuccess)
+                {
+                    status.Visible = false;
+                    WriteLog("Embedded workspace loaded.");
+                }
+                else Fail("工作台加载失败，请关闭应用后重试。" + args.WebErrorStatus);
+            };
+            core.ProcessFailed += delegate { if (!closing) Fail("应用界面进程已停止，请关闭应用后重试。"); };
+            status.Text = "正在启动本地分轨服务……";
+            StartBackend();
+        }
+        catch (Exception error)
+        {
+            if (closing) return;
+            WriteLog(error.ToString());
+            Fail("启动失败：" + error.Message + "\r\n请查看 logs\\launcher.log。");
+        }
+    }
+
+    private async Task EnsureWebViewRuntime()
+    {
+        try
+        {
+            CoreWebView2Environment.GetAvailableBrowserVersionString();
+            return;
+        }
+        catch (WebView2RuntimeNotFoundException) { }
+
+        string installer = Path.Combine(root, "tools", "webview2", "MicrosoftEdgeWebView2RuntimeInstallerX64.exe");
+        if (!File.Exists(installer))
+            throw new FileNotFoundException("当前电脑缺少 WebView2，请使用应用内提供的离线安装程序。");
+        if (MessageBox.Show("此电脑尚未安装 WebView2 界面运行组件。是否使用随应用提供的离线安装包安装？",
+            "MusicSplit", MessageBoxButtons.YesNo, MessageBoxIcon.Information) != DialogResult.Yes)
+            throw new InvalidOperationException("需要安装 WebView2 才能显示应用界面。");
+        status.Text = "正在安装界面运行组件……";
+        int exitCode = await Task.Run(delegate
+        {
+            using (Process setup = Process.Start(new ProcessStartInfo(installer, "/silent /install") { UseShellExecute = true }))
+            {
+                setup.WaitForExit();
+                return setup.ExitCode;
+            }
+        });
+        if (exitCode != 0)
+            throw new InvalidOperationException("WebView2 安装失败（" + exitCode + "）。");
+        CoreWebView2Environment.GetAvailableBrowserVersionString();
+    }
+
+    private void StartBackend()
+    {
+        try
+        {
+            string runtime = Path.Combine(root, "runtime");
+            string python = Path.Combine(runtime, "python.exe");
+            string script = Path.Combine(root, "scripts", "launch_app.py");
+            if (!File.Exists(python) || !File.Exists(script))
+                throw new FileNotFoundException("缺少随应用提供的运行环境，请完整保留 MusicSplit 文件夹。");
+            ProcessStartInfo info = new ProcessStartInfo(python, "-E -B -u \"" + script + "\"");
+            info.WorkingDirectory = root;
+            info.UseShellExecute = false;
+            info.CreateNoWindow = true;
+            info.RedirectStandardOutput = true;
+            info.RedirectStandardError = true;
+            info.StandardOutputEncoding = Encoding.UTF8;
+            info.StandardErrorEncoding = Encoding.UTF8;
+            info.EnvironmentVariables.Remove("PYTHONHOME");
+            info.EnvironmentVariables.Remove("PYTHONPATH");
+            info.EnvironmentVariables.Remove("CONDA_PREFIX");
+            info.EnvironmentVariables["MUSICSEP_DEVICE"] = cpu ? "cpu" : "auto";
+            if (cpu)
+                info.EnvironmentVariables["CUDA_VISIBLE_DEVICES"] = "-1";
+            info.EnvironmentVariables["PATH"] = String.Join(";", new string[] {
+                runtime, Path.Combine(runtime, "Library", "bin"), Path.Combine(runtime, "Scripts"),
+                Path.Combine(root, "tools", "ffmpeg"), info.EnvironmentVariables["PATH"]
+            });
+
+            processJob = new ProcessJob();
+            backend = new Process { StartInfo = info, EnableRaisingEvents = true };
+            backend.OutputDataReceived += delegate(object sender, DataReceivedEventArgs args) { OnOutput(args.Data); };
+            backend.ErrorDataReceived += delegate(object sender, DataReceivedEventArgs args) { WriteLog(args.Data); };
+            backend.Exited += delegate { OnUi(delegate { if (!closing) Fail("本地服务已停止，请查看 logs\\launcher.log。"); }); };
+            backend.Start();
+            processJob.Add(backend);
+            backend.BeginOutputReadLine();
+            backend.BeginErrorReadLine();
+        }
+        catch (Exception error)
+        {
+            WriteLog(error.ToString());
+            if (backend != null)
+            {
+                try { if (!backend.HasExited) backend.Kill(); } catch (InvalidOperationException) { }
+            }
+            Fail(error.Message);
+        }
+    }
+
+    private string LogPath { get { return Path.Combine(root, "logs", "launcher.log"); } }
+
+    private void WriteLog(string line)
+    {
+        if (line == null) return;
+        try { lock (logLock) File.AppendAllText(LogPath, line + Environment.NewLine, Encoding.UTF8); }
+        catch (IOException) { }
+        catch (UnauthorizedAccessException) { }
+    }
+
+    private void OnOutput(string line)
+    {
+        if (line == null) return;
+        WriteLog(line);
+        const string prefix = "MusicSeparation_AI: ";
+        if (!line.StartsWith(prefix, StringComparison.Ordinal)) return;
+        Uri address;
+        if (!Uri.TryCreate(line.Substring(prefix.Length), UriKind.Absolute, out address) ||
+            address.Scheme != "http" || address.Host != "127.0.0.1") return;
+        OnUi(delegate
+        {
+            if (closing) return;
+            url = address.AbsoluteUri;
+            status.Text = "正在加载分轨工作台……";
+            workspace.CoreWebView2.Navigate(url);
+        });
+    }
+
+    private void OnUi(Action action)
+    {
+        if (!IsHandleCreated || IsDisposed) return;
+        try { BeginInvoke(action); } catch (InvalidOperationException) { }
+    }
+
+    private void Fail(string message)
+    {
+        status.Visible = true;
+        status.BringToFront();
+        status.Text = message;
+    }
+
+    private bool IsWorkspaceAddress(string address)
+    {
+        Uri target;
+        return url != null && Uri.TryCreate(address, UriKind.Absolute, out target) &&
+            target.Scheme == "http" && target.Host == "127.0.0.1" && target.Port == new Uri(url).Port;
+    }
+
+    private void OnDownloadStarting(object sender, CoreWebView2DownloadStartingEventArgs args)
+    {
+        args.Handled = true;
+        if (!IsWorkspaceAddress(args.DownloadOperation.Uri))
+        {
+            args.Cancel = true;
+            return;
+        }
+        CoreWebView2Deferral deferral = args.GetDeferral();
+        // Return from the WebView2 callback before displaying modal native UI.
+        BeginInvoke(new Action(delegate
+        {
+            try
+            {
+                if (closing) { args.Cancel = true; return; }
+                using (SaveFileDialog dialog = new SaveFileDialog())
+                {
+                    dialog.Title = "保存音轨";
+                    dialog.FileName = Path.GetFileName(args.ResultFilePath);
+                    dialog.DefaultExt = Path.GetExtension(dialog.FileName).TrimStart('.');
+                    dialog.InitialDirectory = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.UserProfile), "Downloads");
+                    dialog.OverwritePrompt = true;
+                    if (dialog.ShowDialog(this) == DialogResult.OK) args.ResultFilePath = dialog.FileName;
+                    else args.Cancel = true;
+                }
+            }
+            catch (Exception error)
+            {
+                args.Cancel = true;
+                WriteLog(error.ToString());
+            }
+            finally { deferral.Complete(); }
+        }));
+    }
+
+    private bool ActiveJob()
+    {
+        if (url == null) return false;
+        try
+        {
+            HttpWebRequest request = (HttpWebRequest)WebRequest.Create(url + "api/jobs");
+            request.Proxy = null;
+            request.Timeout = 2000;
+            request.ReadWriteTimeout = 2000;
+            using (WebResponse response = request.GetResponse())
+            using (StreamReader reader = new StreamReader(response.GetResponseStream()))
+                return Regex.IsMatch(reader.ReadToEnd(), "\"status\"\\s*:\\s*\"(uploading|queued|running)\"");
+        }
+        catch (WebException) { return false; }
+    }
+
+    protected override void OnFormClosing(FormClosingEventArgs args)
+    {
+        if (args.CloseReason == CloseReason.UserClosing && ActiveJob() &&
+            MessageBox.Show("仍有分轨任务在运行。确定退出并停止任务？", "MusicSplit", MessageBoxButtons.YesNo, MessageBoxIcon.Warning) != DialogResult.Yes)
+        {
+            args.Cancel = true;
+            return;
+        }
+        closing = true;
+        if (workspace != null) workspace.Dispose();
+        if (processJob != null) processJob.Dispose();
+        if (backend != null) backend.Dispose();
+        base.OnFormClosing(args);
+    }
+}
+
+// Windows job objects ensure the backend and every inference subprocess stop
+// when this launcher exits, including when the launcher is closed unexpectedly.
+internal sealed class ProcessJob : IDisposable
+{
+    private IntPtr handle;
+    [StructLayout(LayoutKind.Sequential)] private struct BasicLimits
+    {
+        public long ProcessTime, JobTime;
+        public uint Flags;
+        public UIntPtr MinWorkingSet, MaxWorkingSet;
+        public uint ActiveProcessLimit;
+        public UIntPtr Affinity;
+        public uint PriorityClass, SchedulingClass;
+    }
+    [StructLayout(LayoutKind.Sequential)] private struct IoCounters
+    {
+        public ulong ReadOperations, WriteOperations, OtherOperations, ReadBytes, WriteBytes, OtherBytes;
+    }
+    [StructLayout(LayoutKind.Sequential)] private struct ExtendedLimits
+    {
+        public BasicLimits Basic;
+        public IoCounters Io;
+        public UIntPtr ProcessMemory, JobMemory, PeakProcessMemory, PeakJobMemory;
+    }
+    [DllImport("kernel32.dll", SetLastError = true)] private static extern IntPtr CreateJobObject(IntPtr attributes, string name);
+    [DllImport("kernel32.dll", SetLastError = true)] private static extern bool SetInformationJobObject(IntPtr job, int type, ref ExtendedLimits information, uint length);
+    [DllImport("kernel32.dll", SetLastError = true)] private static extern bool AssignProcessToJobObject(IntPtr job, IntPtr process);
+    [DllImport("kernel32.dll", SetLastError = true)] private static extern bool CloseHandle(IntPtr value);
+
+    public ProcessJob()
+    {
+        handle = CreateJobObject(IntPtr.Zero, null);
+        ExtendedLimits limits = new ExtendedLimits();
+        limits.Basic.Flags = 0x00002000; // JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE
+        if (handle == IntPtr.Zero || !SetInformationJobObject(handle, 9, ref limits, (uint)Marshal.SizeOf(typeof(ExtendedLimits))))
+        {
+            int error = Marshal.GetLastWin32Error();
+            Dispose();
+            throw new System.ComponentModel.Win32Exception(error);
+        }
+    }
+
+    public void Add(Process process)
+    {
+        if (!AssignProcessToJobObject(handle, process.Handle))
+            throw new System.ComponentModel.Win32Exception(Marshal.GetLastWin32Error());
+    }
+
+    public void Dispose()
+    {
+        if (handle != IntPtr.Zero) { CloseHandle(handle); handle = IntPtr.Zero; }
+    }
+}

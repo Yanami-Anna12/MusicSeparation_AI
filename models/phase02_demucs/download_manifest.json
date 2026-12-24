@@ -1,0 +1,43 @@
+{
+  "generated_at": "2026-12-15T07:12:25+00:00",
+  "model_key": "Demucs v4: htdemucs_6s",
+  "model_dir": "C:\\Users\\12966\\Documents\\SPON\\音频ai项目\\MusicSeparation_AI\\models\\phase02_demucs",
+  "catalog": {
+    "source": "C:\\Users\\12966\\Documents\\SPON\\音频ai项目\\MusicSeparation_AI\\models\\download_checks.json",
+    "target": "C:\\Users\\12966\\Documents\\SPON\\音频ai项目\\MusicSeparation_AI\\models\\phase02_demucs\\download_checks.json",
+    "copied_from_phase01": true,
+    "sha256": "d3622e1fa19c161d3cf704927711b453d593a3f1eb0f2e0838c3136907935151",
+    "catalog_version": "UVR_Patch_10_6_23_4_27",
+    "note": "Catalog metadata was copied locally, not downloaded."
+  },
+  "files": [
+    {
+      "filename": "5c90dfd2-34c22ccb.th",
+      "url": "https://dl.fbaipublicfiles.com/demucs/hybrid_transformer/5c90dfd2-34c22ccb.th",
+      "expected_size": 54996327,
+      "actual_size": 54996327,
+      "expected_sha256": "34c22ccb381c6f9fdbf324f04e1e2fe21aaaf293f5ded163a162697ff9a02ddd",
+      "actual_sha256": "34c22ccb381c6f9fdbf324f04e1e2fe21aaaf293f5ded163a162697ff9a02ddd",
+      "status": "downloaded; fully verified"
+    },
+    {
+      "filename": "htdemucs_6s.yaml",
+      "url": "https://github.com/TRvlvr/model_repo/releases/download/all_public_uvr_models/htdemucs_6s.yaml",
+      "expected_size": 21,
+      "actual_size": 21,
+      "expected_sha256": "207405151270af8fd81c2373c25d27950916682ac91dca7884a11ce13dad6f58",
+      "actual_sha256": "207405151270af8fd81c2373c25d27950916682ac91dca7884a11ce13dad6f58",
+      "status": "downloaded; fully verified"
+    }
+  ],
+  "total_bytes": 54996348,
+  "network_downloads": [
+    "5c90dfd2-34c22ccb.th",
+    "htdemucs_6s.yaml"
+  ],
+  "notes": [
+    "Only the two htdemucs_6s files are downloaded from the network.",
+    "download_checks.json is copied from the existing Phase 01 model directory as required catalog metadata.",
+    "No Phase 01 model, script, output, input audio, or requirements file is modified."
+  ]
+}

@@ -1,0 +1,13 @@
+# MusicSeparation_AI - direct requirements (verified 2026-12-14)
+# Python 3.11.18, Windows 10, NVIDIA RTX 3060 Laptop 6 GiB.
+#
+# The CUDA 12.1 wheel index is required for the +cu121 builds. It is listed as
+# an extra index so that the audio dependencies can still be resolved from PyPI.
+--extra-index-url https://download.pytorch.org/whl/cu121
+
+torch==2.5.1+cu121
+torchvision==0.20.1+cu121
+torchaudio==2.5.1+cu121
+audio-separator[cpu]==0.30.2
+numpy==1.26.4
+soundfile==0.14.0

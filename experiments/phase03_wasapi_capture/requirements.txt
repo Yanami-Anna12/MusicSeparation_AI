@@ -1,0 +1,5 @@
+PyAudioWPatch==0.2.12.9
+# Reused from runtime, do not install or upgrade:
+# numpy==1.26.4
+# scipy==1.17.1
+# soundfile==0.14.0
