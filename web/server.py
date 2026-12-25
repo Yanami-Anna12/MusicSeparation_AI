@@ -24,6 +24,7 @@ from urllib.parse import parse_qs, quote, urlsplit
 from urllib.request import urlopen
 
 ROOT = Path(__file__).resolve().parents[1]
+RELEASE_BUILD = (ROOT / "release-build.marker").is_file()
 WEB_DIR = Path(__file__).resolve().parent
 sys.path.insert(0, str(ROOT / "scripts"))
 from audio_formats import ENCRYPTED_EXTENSIONS, encrypted_extension
@@ -33,6 +34,7 @@ from stem_audio import export_mix, stem_levels, silence_state
 MODES = {
     "two": ("vocals", "instrumental"),
     "six": ("vocals", "drums", "bass", "guitar", "piano", "other"),
+    "six_sw": ("vocals", "drums", "bass", "guitar", "piano", "other"),
     "decrypt": (),
 }
 EXTENSIONS = {".wav", ".ogg", ".mp3", ".flac", ".m4a", ".opus", ".aac", ".aiff", ".aif"}
@@ -48,6 +50,8 @@ class JobStore:
         self.lock = threading.RLock()
         self.jobs: dict[str, dict] = {}
         self.logs: dict[str, deque[str]] = {}
+        self.cancel_events: dict[str, threading.Event] = {}
+        self.children: dict[str, subprocess.Popen] = {}
         for path in self.directory.glob("*/job.json"):
             if not JOB_ID.fullmatch(path.parent.name):
                 continue
@@ -87,7 +91,19 @@ class JobStore:
             self.save(job)
             self.jobs[job_id] = job
             self.logs[job_id] = deque(maxlen=100)
+            self.cancel_events[job_id] = threading.Event()
             return dict(job)
+
+    def cancel(self, job_id: str) -> None:
+        with self.lock:
+            event = self.cancel_events.get(job_id)
+            if event is None:
+                raise KeyError(job_id)
+            if job_id in self.jobs and self.jobs[job_id]["status"] in ACTIVE:
+                event.set()
+                child = self.children.get(job_id)
+                if child is not None and child.poll() is None:
+                    child.terminate()
 
     def update(self, job_id: str, **values) -> None:
         with self.lock:
@@ -141,12 +157,16 @@ class JobStore:
 
 
 def consume_process(store: JobStore, job_id: str, args: list[str], log, *, verification: bool = False, env=None) -> None:
+    if store.cancel_events[job_id].is_set():
+        raise RuntimeError("任务已取消。")
     command = [sys.executable, "-E", "-B", "-u", "-X", "faulthandler", *args]
     failure_message = None
     with subprocess.Popen(
         command, cwd=ROOT, env=env, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
         text=True, encoding="utf-8", errors="replace", bufsize=1,
     ) as child:
+        with store.lock:
+            store.children[job_id] = child
         assert child.stdout is not None
         for raw_line in child.stdout:
             line = raw_line.strip()
@@ -168,6 +188,8 @@ def consume_process(store: JobStore, job_id: str, args: list[str], log, *, verif
                 phase = (10, "正在解码音频")
             elif "loading" in lower and ("checkpoint" in lower or "model" in lower):
                 phase = (20, "正在加载模型")
+            elif (sw_progress := re.fullmatch(r"SW_PROGRESS (\d{1,3}) (.+)", line)):
+                phase = (int(sw_progress.group(1)), sw_progress.group(2))
             elif "starting separation" in lower or "starting demucs" in lower:
                 phase = (30, "正在分离音轨")
             elif any(term in lower for term in ("running independent validation", "canonical six-stem wav files", "separation completed in")):
@@ -181,6 +203,10 @@ def consume_process(store: JobStore, job_id: str, args: list[str], log, *, verif
                 if phase[0] > current:
                     store.update(job_id, progress=phase[0], stage=phase[1])
         code = child.wait()
+    with store.lock:
+        store.children.pop(job_id, None)
+    if store.cancel_events[job_id].is_set():
+        raise RuntimeError("任务已取消。")
     if code:
         detail = f"{Path(args[0]).name} PID={child.pid} exit={code} (0x{code & 0xffffffff:08X})"
         log.write(detail + "\n")
@@ -245,7 +271,7 @@ def process_job(store: JobStore, job_id: str, source: Path, model_dir: Path | No
                     "--run-dir", str(result), "--log", str(directory / "verification.log"),
                 ], log, verification=True)
                 verification = result / "verification.json"
-            else:
+            elif job["mode"] == "six":
                 run(store, job_id, [
                     str(ROOT / "scripts" / "phase02" / "run_full.py"),
                     "--output-dir", str(result_root), str(source),
@@ -253,6 +279,14 @@ def process_job(store: JobStore, job_id: str, source: Path, model_dir: Path | No
                 ], log)
                 result = result_root
                 verification = result / "full_run_verification.json"
+            else:
+                run(store, job_id, [
+                    str(ROOT / "scripts" / "separate_bs_roformer_sw.py"),
+                    "--input", str(source), "--output-dir", str(result_root),
+                    "--model-dir", str(model_dir),
+                ], log)
+                result = result_root
+                verification = result / "sw_metadata.json"
         report = json.loads(verification.read_text(encoding="utf-8"))
         files = [
             {"stem": stem, "name": f"{stem}.wav", "size": (result / f"{stem}.wav").stat().st_size}
@@ -275,7 +309,10 @@ def process_job(store: JobStore, job_id: str, source: Path, model_dir: Path | No
         )
     except Exception as exc:
         store.add_log(job_id, str(exc))
-        store.update(job_id, status="failed", stage="任务失败", error=str(exc))
+        cancelled = store.cancel_events[job_id].is_set()
+        store.update(job_id, status="cancelled" if cancelled else "failed",
+                     stage="任务已取消" if cancelled else "任务失败",
+                     error="任务已取消。" if cancelled else str(exc))
 
 
 @lru_cache(maxsize=1)
@@ -467,6 +504,13 @@ class Handler(BaseHTTPRequestHandler):
         if origin and origin not in {f"http://127.0.0.1:{self.server.server_port}", f"http://localhost:{self.server.server_port}"}:
             return self.error("请求来源无效。", HTTPStatus.FORBIDDEN)
         parsed = urlsplit(self.path)
+        job_cancel = re.fullmatch(r"/api/jobs/([0-9a-f]{32})/cancel", parsed.path)
+        if job_cancel:
+            try:
+                self.server.store.cancel(job_cancel.group(1))
+            except KeyError:
+                return self.error("任务不存在。", HTTPStatus.NOT_FOUND)
+            return self.reply({"status": "cancelling"})
         if parsed.path in {"/api/ffmpeg/download", "/api/ffmpeg/import"}:
             try:
                 if parsed.path.endswith("/download"):
@@ -548,8 +592,27 @@ class Handler(BaseHTTPRequestHandler):
                 if action == "import":
                     self.connection.settimeout(30)
                     models.import_weight(kind, self.rfile, int(self.headers.get("Content-Length", "0")))
+                elif action == "import-config" and kind == "six_sw":
+                    models.import_sw_config(self.rfile, int(self.headers.get("Content-Length", "0")))
                 elif action == "download":
                     models.download(kind)
+                elif action == "download-url":
+                    length = int(self.headers.get("Content-Length", "0"))
+                    if not 0 < length <= 16384:
+                        raise ValueError("下载地址大小无效。")
+                    data = json.loads(self.rfile.read(length))
+                    if not isinstance(data, dict) or not isinstance(data.get("force", False), bool):
+                        raise ValueError("下载参数无效。")
+                    with models.lock, self.server.store.lock:
+                        if any(job["status"] in ACTIVE for job in self.server.store.list()):
+                            raise ValueError("请等待分离任务完成。")
+                        models.download_custom(kind, data.get("weight_url"), data.get("config_url"), data.get("force", False),
+                                               data.get("network", "direct"), data.get("proxy_url", ""))
+                elif action == "delete":
+                    with models.lock, self.server.store.lock:
+                        if any(job["status"] in ACTIVE for job in self.server.store.list()):
+                            raise ValueError("请等待分离任务完成。")
+                        models.delete(kind)
                 elif action == "cancel":
                     models.cancel(kind)
                 else:

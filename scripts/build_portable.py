@@ -122,7 +122,7 @@ def compile_launcher(destination: Path, *, lightweight: bool = False) -> None:
 
 
 def build_launcher_zip(output):
-    name = "MusicSeparation_AI-v0.1.1-win-x64-launcher"
+    name = "MusicSeparation_AI-v0.1.2-win-x64-launcher"
     output.mkdir(parents=True, exist_ok=True)
     archive = output / (name + ".zip")
     checksum = archive.with_suffix(".zip.sha256")
@@ -134,16 +134,18 @@ def build_launcher_zip(output):
         ignore = shutil.ignore_patterns("__pycache__", "*.pyc", "*.part", "*.tmp", "download_model.py", "run_pipeline.ps1")
         for folder in ("scripts", "web"):
             shutil.copytree(ROOT / folder, stage / folder, ignore=ignore)
+        (stage / "release-build.marker").write_text("release\n", encoding="ascii")
         for asset in MODEL_ASSETS:
             target = stage / "models" / asset
             target.parent.mkdir(parents=True, exist_ok=True)
             shutil.copy2(ROOT / "models" / asset, target)
         for name_source in ("LICENSE", "README.md", "CHANGELOG.md", "requirements.lock.txt",
-                            "docs/THIRD_PARTY_LICENSES.md", "docs/RELEASE_NOTES_V0.1.1.md"):
+                            "docs/THIRD_PARTY_LICENSES.md", "docs/RELEASE_NOTES_V0.1.2.md"):
             target = stage / name_source
             target.parent.mkdir(parents=True, exist_ok=True)
             shutil.copy2(ROOT / name_source, target)
         compile_launcher(stage / "MusicSplit.exe", lightweight=True)
+        validate_launcher_stage(stage)
         write_archive(partial, [(path, path.relative_to(stage)) for path in stage.rglob("*")], name, 6, GITHUB_ASSET_LIMIT)
     digest = sha256_file(partial)
     partial.rename(archive)
@@ -151,7 +153,33 @@ def build_launcher_zip(output):
     print(archive)
 
 
+def validate_launcher_stage(stage):
+    required = ("MusicSplit.exe", "release-build.marker", "scripts/bs_roformer_sw.py",
+                "scripts/separate_bs_roformer_sw.py", "web/server.py", "web/index.html",
+                "web/app.js", "docs/THIRD_PARTY_LICENSES.md", "LICENSE",
+                "tools/webview2/LICENSE.txt", "tools/webview2/NOTICE.txt", "tools/webview2/SOURCE.txt")
+    missing = [name for name in required if not (stage / name).is_file()]
+    if missing:
+        raise RuntimeError(f"Missing release files: {missing}")
+    forbidden_dirs = {"runtime", "runtime-managed", "experiments", "output", "input", "tests"}
+    forbidden_extensions = {".ckpt", ".pth", ".pt", ".th", ".onnx", ".safetensors", ".wav", ".flac", ".mp3"}
+    sensitive = re.compile(r"(?i)(?:[a-z]:\\users\\|-----BEGIN (?:RSA |EC |OPENSSH )?PRIVATE KEY-----|ghp_[a-z0-9]{20,}|sk-[a-z0-9]{20,})")
+    for path in stage.rglob("*"):
+        relative = path.relative_to(stage)
+        if relative.parts[0].lower() in forbidden_dirs or (path.is_file() and path.suffix.lower() in forbidden_extensions):
+            raise RuntimeError(f"Forbidden release content: {relative}")
+        if path.is_file() and path.suffix.lower() in {".py", ".js", ".html", ".css", ".md", ".txt", ".json", ".yaml"}:
+            if sensitive.search(path.read_text(encoding="utf-8", errors="replace")):
+                raise RuntimeError(f"Potential sensitive content: {relative}")
+
+
 def write_archive(partial, entries, name, level, limit=None):
+    forbidden = {"model_bs_roformer_ep_317_sdr_12.9755.ckpt", "5c90dfd2-34c22ccb.th", "bs-rofo-sw-fixed.ckpt"}
+    for path, relative in entries:
+        if path.is_file() and (path.name.lower() in forbidden or
+                (relative.parts and relative.parts[0] == "models" and path.suffix.lower() in
+                 {".ckpt", ".pth", ".pt", ".th", ".onnx", ".safetensors", ".bin"})):
+            raise RuntimeError(f"Model weights are not permitted in the release archive: {relative}")
     with zipfile.ZipFile(partial, "x", compression=zipfile.ZIP_DEFLATED,
                          compresslevel=level, allowZip64=True) as archive:
         for index, (path, relative) in enumerate(entries, 1):
@@ -190,7 +218,7 @@ def main():
     reuse.add_argument("--runtime-source", type=Path, help="Read an existing uninitialized packed runtime")
     parser.add_argument("--release-split", action="store_true", help="Build a weight-free ZIP and required CUDA overlay")
     parser.add_argument("--launcher-only", action="store_true", help="Compile MusicSplit.exe in the project directory")
-    parser.add_argument("--launcher-zip", action="store_true", help="Build the lightweight v0.1.1 Windows launcher ZIP")
+    parser.add_argument("--launcher-zip", action="store_true", help="Build the lightweight v0.1.2 Windows launcher ZIP")
     args = parser.parse_args()
     if args.launcher_only:
         compile_launcher(ROOT / "MusicSplit.exe")
@@ -234,6 +262,7 @@ def main():
     ignore = shutil.ignore_patterns("__pycache__", "*.pyc", "*.part", "*.tmp", *extra_excludes)
     for folder in ("scripts", "web"):
         shutil.copytree(ROOT / folder, stage / folder, ignore=ignore, dirs_exist_ok=True)
+    (stage / "release-build.marker").write_text("release\n", encoding="ascii")
     if args.release_split:
         for asset in MODEL_ASSETS:
             destination = stage / "models" / asset
@@ -241,7 +270,8 @@ def main():
             shutil.copy2(ROOT / "models" / asset, destination)
         (stage / "runtime-overlay.txt").write_text("\n".join(sorted(CUDA_OVERLAY_FILES)) + "\n", encoding="ascii")
     else:
-        shutil.copytree(ROOT / "models", stage / "models", ignore=ignore, dirs_exist_ok=True)
+        model_ignore = shutil.ignore_patterns("*.ckpt", "*.pth", "*.pt", "*.th", "*.onnx", "*.safetensors", "*.bin", "*.part", "__pycache__")
+        shutil.copytree(ROOT / "models", stage / "models", ignore=model_ignore, dirs_exist_ok=True)
     manifest = stage / "models" / "phase02_demucs" / "download_manifest.json"
     if manifest.is_file():
         data = json.loads(manifest.read_text(encoding="utf-8"))

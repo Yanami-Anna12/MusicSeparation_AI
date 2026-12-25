@@ -2,15 +2,21 @@
 from __future__ import annotations
 
 import hashlib
+import http.client
+import ipaddress
 import json
+import socket
 import shutil
+import ssl
 import threading
 import time
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from pathlib import Path
-from urllib.parse import urlsplit
+from urllib.parse import urlsplit, urljoin
+from urllib.request import getproxies
 
 import requests
+import urllib3
 
 from common import MODEL_FILENAME, MODEL_SHA256, MODEL_CONFIG_FILENAME, MODEL_CONFIG_SHA256
 
@@ -41,11 +47,97 @@ MODELS = {
                  "207405151270af8fd81c2373c25d27950916682ac91dca7884a11ce13dad6f58",
                  "https://dl.fbaipublicfiles.com/demucs/hybrid_transformer/5c90dfd2-34c22ccb.th",
                  "上游说明仅供科研，公开再分发授权 UNKNOWN"),
+    "six_sw": Model("BS-RoFormer SW 6stem", "bs_roformer_sw", "BS-Rofo-SW-Fixed.ckpt", 699412152,
+                    "24e7d35ee9c64415673d3fd33e06a67cac2c103c5df6267ba1576459c775916e",
+                    "BS-Rofo-SW-Fixed.yaml", "e17a3b4bac1b924bcb521f569dcbf8b0318c23effec026de81eb95351b5fc8af",
+                    "本地实验权重 · Hugging Face Blakus/dd755f5f5eaa1b01deb970fb296a55f6fec458a6",
+                    "权重授权未确认，请自行取得有合法使用权限的文件"),
 }
 
 
 class ModelCancelled(Exception):
     pass
+
+
+class PublicHTTPS:
+    """Connect directly to a checked public IP while verifying the original hostname."""
+
+    def get(self, url, headers, proxies, stream, timeout):
+        proxy = urlsplit(proxies["https"]) if proxies else None
+        if proxy and (proxy.scheme != "http" or not proxy.hostname or proxy.username or proxy.password):
+            raise ValueError("当前仅支持无凭据 HTTP CONNECT 代理。")
+        for _ in range(6):
+            parsed = urlsplit(url)
+            try:
+                port = parsed.port or 443
+                host = parsed.hostname
+                if parsed.scheme.lower() != "https" or not host or parsed.username or parsed.password:
+                    raise ValueError("下载地址必须是无凭据的 HTTPS 地址。")
+                addresses = {info[4][0] for info in socket.getaddrinfo(host, port, type=socket.SOCK_STREAM)}
+                if not addresses or any(not ipaddress.ip_address(addr).is_global or ipaddress.ip_address(addr).is_multicast for addr in addresses):
+                    raise ValueError("禁止访问本机、内网或保留地址。")
+                address = sorted(addresses)[0]
+                path = parsed.path or "/"
+                if parsed.query:
+                    path += "?" + parsed.query
+                host_header = f"[{host}]" if ":" in host else host
+                if port != 443:
+                    host_header += f":{port}"
+                if proxy:
+                    connection = http.client.HTTPConnection(proxy.hostname, proxy.port or 80, timeout=timeout[0])
+                    connection.set_tunnel(address, port)
+                    connection.connect()
+                    connection.sock = ssl.create_default_context().wrap_socket(connection.sock, server_hostname=host)
+                    connection.sock.settimeout(timeout[1])
+                    connection.request("GET", path, headers={**headers, "Host": host_header})
+                    raw = connection.getresponse()
+                    class ProxyResponse:
+                        status = raw.status
+                        headers = raw.headers
+                        def close(self):
+                            raw.close()
+                        def stream(self, size, decode_content=False):
+                            while True:
+                                chunk = raw.read(size)
+                                if not chunk:
+                                    break
+                                yield chunk
+                    response, pool = ProxyResponse(), connection
+                else:
+                    pool = urllib3.HTTPSConnectionPool(address, port=port, cert_reqs=ssl.CERT_REQUIRED,
+                                                       assert_hostname=host, server_hostname=host,
+                                                       timeout=urllib3.Timeout(connect=timeout[0], read=timeout[1]))
+                    response = pool.urlopen("GET", path, headers={**headers, "Host": host_header}, redirect=False,
+                                            preload_content=False, retries=False)
+            except (OSError, urllib3.exceptions.HTTPError, http.client.HTTPException) as exc:
+                raise requests.RequestException(f"连接下载地址失败（{type(exc).__name__}）。") from exc
+            if response.status in (301, 302, 303, 307, 308):
+                location = response.headers.get("Location")
+                response.close()
+                pool.close()
+                if not location:
+                    raise ValueError("重定向缺少目标地址。")
+                url = urljoin(url, location)
+                continue
+
+            class Response:
+                status_code = response.status
+                headers = response.headers
+                def __enter__(self):
+                    return self
+                def __exit__(self, *_):
+                    response.close()
+                    pool.close()
+                def raise_for_status(self):
+                    if self.status_code >= 400:
+                        raise requests.RequestException(f"HTTP {self.status_code}")
+                def iter_content(self, size):
+                    try:
+                        yield from response.stream(size, decode_content=False)
+                    except (urllib3.exceptions.HTTPError, OSError, http.client.HTTPException) as exc:
+                        raise requests.RequestException("下载中断。") from exc
+            return Response()
+        raise ValueError("重定向次数过多。")
 
 
 def verify_file(path, model):
@@ -115,8 +207,9 @@ def download_weight(model, part, proxy, cancel, progress, session=requests):
 
 class ModelStore:
     def __init__(self, root=ROOT):
-        self.assets = root / "models"
-        self.settings = root / "model-settings.json"
+        self.root = Path(root)
+        self.assets = self.root / "models"
+        self.settings = self.root / "model-settings.json"
         self.directory = self.assets
         self.proxy = ""
         self.lock = threading.RLock()
@@ -131,6 +224,12 @@ class ModelStore:
             pass
 
     def model_dir(self, kind):
+        if kind == "six_sw":
+            target = self.directory / MODELS[kind].folder
+            existing = self.root / "experiments" / "bs_roformer_sw" / "models"
+            if not (self.root / "release-build.marker").exists() and not target.exists() and existing.is_dir():
+                return existing
+            return target
         return self.directory / MODELS[kind].folder
 
     def configure(self, directory, proxy):
@@ -154,6 +253,8 @@ class ModelStore:
         folder = self.model_dir(kind)
         origin = self.assets / model.folder
         folder.mkdir(parents=True, exist_ok=True)
+        if kind == "six_sw":
+            return
         if folder.resolve() != origin.resolve():
             for name in (model.config, "download_checks.json"):
                 source = origin / name
@@ -178,12 +279,17 @@ class ModelStore:
                     except (OSError, ValueError):
                         phase = "invalid"
                     self.cache[kind] = (fingerprint, phase)
-                if phase == "ready" and not all((folder / name).is_file()
+                if kind == "six_sw":
+                    config = folder / model.config
+                    if phase == "ready" and (not config.is_file() or
+                            hashlib.sha256(config.read_bytes()).hexdigest() != model.config_sha256):
+                        phase = "invalid"
+                elif phase == "ready" and not all((folder / name).is_file()
                                                 for name in (model.config, "download_checks.json")):
                     self._prepare_config(kind)
                     if not all((folder / name).is_file() for name in (model.config, "download_checks.json")):
                         phase = "invalid"
-                if phase == "ready" and hashlib.sha256((folder / model.config).read_bytes()).hexdigest() != model.config_sha256:
+                if kind != "six_sw" and phase == "ready" and hashlib.sha256((folder / model.config).read_bytes()).hexdigest() != model.config_sha256:
                     phase = "invalid"
             except FileNotFoundError:
                 phase = "missing"
@@ -198,11 +304,11 @@ class ModelStore:
             return {"directory": str(self.directory), "proxy": self.proxy,
                     "models": {kind: self.status(kind) for kind in MODELS}}
 
-    def _begin(self, kind):
+    def _begin(self, kind, force=False):
         with self.lock:
             if kind in self.events:
                 raise ValueError("该模型已有传输任务。")
-            if self.status(kind)["status"] == "ready":
+            if not force and self.status(kind)["status"] == "ready":
                 return None
             self._prepare_config(kind)
             event = self.events[kind] = threading.Event()
@@ -219,7 +325,10 @@ class ModelStore:
             with self.lock:
                 if event.is_set():
                     raise ModelCancelled
-                part.replace(self.model_dir(kind) / MODELS[kind].filename)
+                if part.exists():
+                    part.replace(self.model_dir(kind) / MODELS[kind].filename)
+                else:
+                    verify_file(self.model_dir(kind) / MODELS[kind].filename, MODELS[kind])
                 self.cache.pop(kind, None)
                 self.transfers[kind]["status"] = "completed"
         except ModelCancelled:
@@ -242,6 +351,76 @@ class ModelStore:
             work = lambda: download_weight(model, part, self.proxy, event,
                                            lambda *args: self._progress(kind, *args))
             threading.Thread(target=self._finish, args=(kind, part, event, work), daemon=True).start()
+
+    def download_custom(self, kind, weight_url, config_url=None, force=False, network="direct", proxy_url=""):
+        if not isinstance(network, str) or not isinstance(proxy_url, str):
+            raise ValueError("网络设置无效。")
+        if network == "system":
+            proxy_url = getproxies().get("https", "")
+        elif network == "direct":
+            proxy_url = ""
+        elif network != "proxy":
+            raise ValueError("无效的网络模式。")
+        if network == "proxy" and not proxy_url:
+            raise ValueError("请输入 HTTP 代理地址。")
+        if proxy_url:
+            proxy = urlsplit(proxy_url)
+            if proxy.scheme != "http" or not proxy.hostname or proxy.username or proxy.password:
+                raise ValueError("仅支持无凭据的 HTTP CONNECT 代理；SOCKS5 和 HTTPS 代理尚不可用。")
+        for url in (weight_url, config_url) if kind == "six_sw" else (weight_url,):
+            if not isinstance(url, str) or len(url) > 4096:
+                raise ValueError("请输入有效 HTTPS 地址。")
+            parsed = urlsplit(url)
+            if parsed.scheme.lower() != "https" or not parsed.hostname or parsed.username or parsed.password:
+                raise ValueError("下载地址必须是无凭据的 HTTPS 地址。")
+            _ = parsed.port
+        event = self._begin(kind, force=force)
+        if event is None:
+            return
+        model = MODELS[kind]
+        folder = self.model_dir(kind)
+        part = folder / (model.filename + ".download.part")
+        config_part = folder / (model.config + ".download.part")
+
+        def work():
+            if part.is_symlink() or config_part.is_symlink():
+                raise ValueError("下载缓存不能是符号链接。")
+            session = PublicHTTPS()
+            if kind == "six_sw":
+                config = replace(model, filename=model.config, size=4852,
+                                 sha256=model.config_sha256, download_url=config_url)
+                download_weight(config, config_part, proxy_url, event, lambda *_: None, session=session)
+            existing = folder / model.filename
+            reuse = False
+            if not force and not part.exists() and existing.is_file():
+                try:
+                    verify_file(existing, model)
+                    reuse = True
+                except (OSError, ValueError):
+                    pass
+            if not reuse:
+                requested = replace(model, download_url=weight_url)
+                download_weight(requested, part, proxy_url, event,
+                                lambda *args: self._progress(kind, *args), session=session)
+            with self.lock:
+                if event.is_set():
+                    raise ModelCancelled
+                if kind == "six_sw":
+                    config_part.replace(folder / model.config)
+
+        threading.Thread(target=self._finish, args=(kind, part, event, work), daemon=True).start()
+
+    def delete(self, kind):
+        with self.lock:
+            if kind in self.events:
+                raise ValueError("请先取消正在进行的模型传输。")
+            model = MODELS[kind]
+            folder = self.model_dir(kind)
+            (folder / model.filename).unlink(missing_ok=True)
+            if kind == "six_sw":
+                (folder / model.config).unlink(missing_ok=True)
+            self.cache.pop(kind, None)
+            self.transfers.pop(kind, None)
 
     def cancel(self, kind):
         with self.lock:
@@ -284,3 +463,17 @@ class ModelStore:
             transfer = self.transfers[kind]
             if transfer["status"] == "failed":
                 raise ValueError(transfer["error"])
+
+    def import_sw_config(self, stream, size):
+        if not 0 < size <= 65536:
+            raise ValueError("SW 配置文件大小无效。")
+        data = stream.read(size)
+        model = MODELS["six_sw"]
+        if len(data) != size or hashlib.sha256(data).hexdigest() != model.config_sha256:
+            raise ValueError("SW 配置 SHA-256 不匹配，请导入兼容的 YAML。")
+        with self.lock:
+            folder = self.model_dir("six_sw")
+            folder.mkdir(parents=True, exist_ok=True)
+            temporary = folder / (model.config + ".import.part")
+            temporary.write_bytes(data)
+            temporary.replace(folder / model.config)

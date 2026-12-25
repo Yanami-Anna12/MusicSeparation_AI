@@ -1,6 +1,8 @@
 # MusicSeparation_AI
 
-**v0.1.1 Windows 轻量启动包**。解压后双击 `MusicSplit.exe`。应用会复用兼容环境，或在确认后联网获取所需运行库。首次启动需要 WebView2，分轨需要导入有权使用的模型，FFmpeg 按需获取。环境就绪后可以离线处理普通音频。参见 [v0.1.1 发行说明](docs/RELEASE_NOTES_V0.1.1.md)。
+v0.1.2 轻量版支持双轨、快速六轨与 SW 高质量六轨（实验性）。模型需由用户提供具有合法使用权限的本地文件或自定义 HTTPS 地址，软件按固定大小和 SHA-256 校验后安装。模型中心支持直接连接、系统代理或用户指定的无凭据 HTTP CONNECT 代理。SW 需要权重和 YAML 两个文件。
+
+**v0.1.2 Windows 轻量启动包**。解压后双击 `MusicSplit.exe`。应用会复用兼容环境，或在确认后联网获取所需运行库。首次启动需要 WebView2，分轨需要导入有权使用的模型，FFmpeg 按需获取。环境就绪后可以离线处理普通音频。参见 [v0.1.2 发行说明](docs/RELEASE_NOTES_V0.1.2.md)。
 
 ## 许可证
 
@@ -12,12 +14,13 @@ GitHub 仓库包含源码、文档、模型配置和实验代码。便携运行�
 
 ## Windows 启动包
 
-从 [GitHub Releases](https://github.com/Yanami-Anna12/MusicSeparation_AI/releases) 下载 `MusicSeparation_AI-v0.1.1-win-x64-launcher.zip` 和对应 `.sha256`。用 `Get-FileHash -Algorithm SHA256` 核对 ZIP，解压到可写目录后双击 `MusicSplit.exe`。首次安装可选择 CPU 或 NVIDIA CUDA。旧的双 ZIP 打包说明仅适用于本地开发构建。使用细节见 [v0.1.1 发行说明](docs/RELEASE_NOTES_V0.1.1.md)。
+从 [GitHub Releases](https://github.com/Yanami-Anna12/MusicSeparation_AI/releases) 下载 `MusicSeparation_AI-v0.1.2-win-x64-launcher.zip` 和对应 `.sha256`。用 `Get-FileHash -Algorithm SHA256` 核对 ZIP，解压到可写目录后双击 `MusicSplit.exe`。首次安装可选择 CPU 或 NVIDIA CUDA。旧的双 ZIP 打包说明仅适用于本地开发构建。使用细节见 [v0.1.2 发行说明](docs/RELEASE_NOTES_V0.1.2.md)。
 
 | 模式 | 模型 | 结果 |
 | --- | --- | --- |
 | 双轨 | BS-RoFormer-ViperX-1297 | `vocals.wav`、`instrumental.wav` |
 | 六轨 | Demucs htdemucs_6s | `vocals.wav`、`drums.wav`、`bass.wav`、`guitar.wav`、`piano.wav`、`other.wav` |
+| 六轨（实验性） | BS-RoFormer SW | `vocals.wav`、`drums.wav`、`bass.wav`、`guitar.wav`、`piano.wav`、`other.wav` |
 | 仅解密 | QM Unlock MusicEx V1 / Unlock Music CLI | 原始编码音频，经完整解码校验 |
 
 ## 环境
@@ -40,7 +43,7 @@ GitHub 仓库包含源码、文档、模型配置和实验代码。便携运行�
 
 ### 首次使用与常见问题
 
-- **提示模型未安装**：打开模型管理，只导入所需的模型。双轨使用 `model_bs_roformer_ep_317_sdr_12.9755.ckpt`，六轨使用 `5c90dfd2-34c22ccb.th`。当前版本只开放有权使用的本地权重导入，按文件大小及 SHA-256 校验。模型目录可改到另一块磁盘。
+- **提示模型未安装**：打开模型管理，只导入所需的模型。双轨使用 `model_bs_roformer_ep_317_sdr_12.9755.ckpt`，六轨使用 `5c90dfd2-34c22ccb.th`。SW 实验性六轨需要用户提供对应的 CKPT 与 YAML。也可在模型中心填写用户提供的有权 HTTPS 地址，按固定文件大小及 SHA-256 校验。模型目录可改到另一块磁盘。
 - **启动提示便携包不完整**：将主 ZIP 和运行库 ZIP 解压到同一位置，确保两个 ZIP 合并为一个应用文件夹。
 - **CUDA 显存不足**：关闭应用，使用 `MusicSplit.exe --cpu` 重新打开后重试。
 - **普通音频格式**：WAV、OGG、MP3、FLAC、M4A、Opus、AAC、AIFF；受具体编码及文件完整性影响。

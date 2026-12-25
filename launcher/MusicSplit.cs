@@ -195,13 +195,20 @@ internal sealed class Launcher : Form
 
     private async Task<string> ResolvePython()
     {
-        string managed = Path.Combine(root, "runtime-managed");
-        string cudaPython = Path.Combine(managed, "cuda", "python", "python.exe");
-        string cpuPython = Path.Combine(managed, "cpu", "python", "python.exe");
+        string location = Path.Combine(root, "runtime-location.txt");
+        string managed = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "MusicSplit", "r");
+        if (File.Exists(location))
+        {
+            string saved = File.ReadAllText(location).Trim();
+            if (Path.IsPathRooted(saved)) managed = saved;
+        }
         string nearby = Path.Combine(root, "runtime", "python.exe");
         string configured = Environment.GetEnvironmentVariable("MUSICSEP_PYTHON_EXE");
-        string[] candidates = cpu ? new string[] { configured, nearby, cpuPython, cudaPython }
-                                  : new string[] { configured, nearby, cudaPython, cpuPython };
+        string legacy = Path.Combine(root, "runtime-managed");
+        string preferred = cpu ? "cpu" : "cuda";
+        string fallback = cpu ? "cuda" : "cpu";
+        string[] candidates = { configured, nearby, ManagedPython(managed, preferred), ManagedPython(legacy, preferred),
+                                ManagedPython(managed, fallback), ManagedPython(legacy, fallback) };
         foreach (string candidate in candidates)
         {
             if (await Task.Run(() => RuntimeReady(candidate, false)))
@@ -213,6 +220,18 @@ internal sealed class Launcher : Form
         }
         while (!closing)
         {
+            DialogResult pathChoice = MessageBox.Show("运行环境位置：\r\n" + managed +
+                "\r\n\r\n是：使用此位置。\r\n否：选择其他磁盘或目录。\r\n取消：暂不安装。",
+                "MusicSplit 安装位置", MessageBoxButtons.YesNoCancel, MessageBoxIcon.Information);
+            if (pathChoice == DialogResult.Cancel) throw new OperationCanceledException("尚未初始化运行环境。");
+            if (pathChoice == DialogResult.No)
+            {
+                using (FolderBrowserDialog picker = new FolderBrowserDialog { Description = "选择一个较短的目录，运行环境将放在其中的 MSr 子目录。" })
+                {
+                    if (picker.ShowDialog(this) != DialogResult.OK) continue;
+                    managed = Path.Combine(picker.SelectedPath, "MSr");
+                }
+            }
             DialogResult choice = MessageBox.Show(
                 "需要联网初始化 Python 与 PyTorch。位置：\r\n" + managed +
                 "\r\n\r\n是：安装 NVIDIA CUDA 版（约 3.5 GB 下载，预留 10 GB）。" +
@@ -221,10 +240,12 @@ internal sealed class Launcher : Form
                 "初始化 MusicSplit", MessageBoxButtons.YesNoCancel, MessageBoxIcon.Information);
             if (choice == DialogResult.Cancel) throw new InvalidOperationException("尚未初始化运行环境。重新打开应用可以安装。");
             bool useCuda = choice == DialogResult.Yes;
-            string selected = useCuda ? cudaPython : cpuPython;
+            string selected = ManagedPython(managed, useCuda ? "cuda" : "cpu");
             status.Text = "正在初始化运行环境。请保持联网，详细进度见 logs\\launcher.log。";
             try
             {
+                CheckInstallTarget(selected, useCuda);
+                File.WriteAllText(location, managed, new UTF8Encoding(false));
                 await Task.Run(() => InstallPython(selected, useCuda));
                 return selected;
             }
@@ -238,13 +259,30 @@ internal sealed class Launcher : Form
         throw new OperationCanceledException();
     }
 
+    private static string ManagedPython(string directory, string tier)
+    {
+        return Path.Combine(directory, tier, "python", "python.exe");
+    }
+
+    private static void CheckInstallTarget(string python, bool useCuda)
+    {
+        string absolute = Path.GetFullPath(python);
+        // The pinned wheels currently use relative paths up to 143 characters.
+        // Reserve 180 for wheel members and Windows/pip temporary filenames.
+        int projected = Path.GetDirectoryName(absolute).Length + 1 + 180;
+        if (projected >= 260)
+            throw new PathTooLongException("运行环境的预计路径为 " + projected + " 字符。请重试并选择更短的安装目录，例如 D:\\Apps。");
+        long minimum = (useCuda ? 10L : 4L) * 1024 * 1024 * 1024;
+        if (new DriveInfo(Path.GetPathRoot(absolute)).AvailableFreeSpace < minimum)
+            throw new IOException("可用磁盘空间不足。请重试并选择其他磁盘或较短的目录。");
+    }
+
     private bool RuntimeReady(string python, bool cudaBuild)
     {
         if (String.IsNullOrWhiteSpace(python) || !Path.IsPathRooted(python) || !File.Exists(python)) return false;
-        string probe = "import sys,struct; assert sys.version_info[:2] == (3,11) and struct.calcsize('P') == 8; " +
-            "import torch,numpy,soundfile,requests,yaml,onnxruntime; from audio_separator.separator import Separator; " +
-            "assert torch.__version__.split('+')[0] == '2.5.1'" + (cudaBuild ? " and torch.version.cuda == '12.1'" : "");
-        try { return RunSetup(PythonInfo(python, "-I -B -c \"" + probe + "\"", !cudaBuild), 45, null) == 0; }
+        string probe = Path.Combine(root, "scripts", "check_managed_runtime.py");
+        string legacy = File.Exists(Path.Combine(Path.GetDirectoryName(python), "Scripts", "conda-unpack-script.py")) ? " --legacy-portable" : "";
+        try { return RunSetup(PythonInfo(python, "-I -B \"" + probe + "\"" + (cudaBuild ? " --cuda" : "") + legacy, !cudaBuild), 90, null) == 0; }
         catch (Exception error) { WriteLog(error.Message); return false; }
     }
 
@@ -273,17 +311,19 @@ internal sealed class Launcher : Form
         const string url = "https://github.com/astral-sh/python-build-standalone/releases/download/20261215/cpython-3.11.18%2B20261215-x86_64-pc-windows-msvc-install_only.tar.gz";
         const string sha = "5a58e2f6b1dae96d8c6494b9d6452ef428498a6513a6097a157a6569f7aeb489";
         string slot = Path.GetDirectoryName(Path.GetDirectoryName(python));
-        long minimum = (useCuda ? 10L : 4L) * 1024 * 1024 * 1024;
-        if (new DriveInfo(Path.GetPathRoot(slot)).AvailableFreeSpace < minimum)
-            throw new IOException("可用磁盘空间不足以初始化所选运行环境。");
+        CheckInstallTarget(python, useCuda);
         string requirements = Path.Combine(root, "requirements.lock.txt");
         if (!File.Exists(requirements)) throw new FileNotFoundException("缺少 requirements.lock.txt，请重新解压启动包。");
         Directory.CreateDirectory(slot);
+        using (FileStream installLock = new FileStream(Path.Combine(slot, "install.lock"), FileMode.OpenOrCreate, FileAccess.ReadWrite, FileShare.None))
         using (ProcessJob group = new ProcessJob())
         {
             setupJob = group;
             try
             {
+                // Another copy may have initialized the same user-level slot while we prompted.
+                if (RuntimeReady(python, useCuda)) return;
+                bool repair = File.Exists(python);
                 if (!File.Exists(python))
                 {
                     string archive = Path.Combine(slot, "python-3.11.18.tar.gz");
@@ -307,9 +347,11 @@ internal sealed class Launcher : Form
                 File.WriteAllLines(lockPath, Array.FindAll(File.ReadAllLines(requirements), line =>
                     !line.StartsWith("--") && !Regex.IsMatch(line, @"^(torch|torchaudio|torchvision)==")), new UTF8Encoding(false));
                 string pip = "-I -B -m pip --isolated --disable-pip-version-check install --only-binary=:all: --no-deps ";
-                if (RunSetup(PythonInfo(python, pip + "--index-url https://download.pytorch.org/whl/" + tier +
+                string wheels = Path.Combine(Path.GetDirectoryName(slot), "wheels");
+                string local = Directory.Exists(wheels) ? "--no-index --find-links \"" + wheels + "\" " : null;
+                if (RunSetup(PythonInfo(python, pip + (repair ? "--ignore-installed " : "") + (local ?? "--index-url https://download.pytorch.org/whl/" + tier + " ") +
                     " torch==2.5.1+" + tier + " torchvision==0.20.1+" + tier + " torchaudio==2.5.1+" + tier, !useCuda), 7200, group) != 0 ||
-                    RunSetup(PythonInfo(python, pip + "--index-url https://pypi.org/simple -r \"" + lockPath + "\"", !useCuda), 3600, group) != 0 ||
+                    RunSetup(PythonInfo(python, pip + (local ?? "--index-url https://pypi.org/simple ") + "-r \"" + lockPath + "\"", !useCuda), 3600, group) != 0 ||
                     RunSetup(PythonInfo(python, "-I -B -m pip check", !useCuda), 60, group) != 0 || !RuntimeReady(python, useCuda))
                     throw new InvalidOperationException("依赖安装或兼容性检查失败。已安装的文件会在重试时复用。");
             }

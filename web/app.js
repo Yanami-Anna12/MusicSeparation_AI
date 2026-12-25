@@ -3,8 +3,8 @@
 const $ = (id) => document.getElementById(id);
 const state = { file: null, fileKind: null, sourceUrl: null, mode: "two", jobs: [], selected: null, info: null, uploading: false, polling: false, renderedTracks: null, decodedPreviewJob: null };
 const activeStates = new Set(["uploading", "queued", "running"]);
-const statusLabels = { uploading: "上传中", queued: "等待启动", running: "处理中", completed: "已完成", failed: "失败" };
-const modes = { two: "人声 / 伴奏 · 2 轨", six: "多乐器分离 · 6 轨", decrypt: "仅解密原始音频" };
+const statusLabels = { uploading: "上传中", queued: "等待启动", running: "处理中", completed: "已完成", failed: "失败", cancelled: "已取消" };
+const modes = { two: "高质量双轨 · ViperX 1297", six: "快速六轨 · HTDemucs 6s", six_sw: "高质量六轨（实验性）· BS-RoFormer SW", decrypt: "仅解密原始音频" };
 const stemNames = { vocals: "人声", instrumental: "伴奏", drums: "鼓", bass: "贝斯", guitar: "吉他", piano: "钢琴", other: "其他" };
 const stemIcons = { vocals: "V", instrumental: "I", drums: "D", bass: "B", guitar: "G", piano: "P", other: "O" };
 const plainExtensions = [".wav", ".ogg", ".mp3", ".flac", ".m4a", ".opus", ".aac", ".aiff", ".aif"];
@@ -313,6 +313,10 @@ function chooseMode(value) {
     radio.checked = radio.value === value;
     radio.closest(".mode-card").classList.toggle("selected", radio.checked);
   });
+  if (state.info?.models[value] === false && value !== "decrypt") {
+    $("model-manager").open = true;
+    $("model-manager").scrollIntoView({behavior: "smooth", block: "nearest"});
+  }
   refreshButton();
 }
 
@@ -538,6 +542,8 @@ function renderTask(job) {
   $("task-name").textContent = job.name;
   $("task-stage").textContent = job.stage || statusLabels[job.status];
   setProgress(job.progress);
+  $("cancel-job").hidden = !["uploading", "queued", "running"].includes(job.status) || !/^[0-9a-f]{32}$/.test(job.id || "");
+  if (!["uploading", "queued", "running"].includes(job.status)) $("cancel-job").disabled = false;
   $("task-error").hidden = !job.error;
   $("task-error").textContent = job.error || "";
   $("task-warning").hidden = !job.warnings?.length;
@@ -634,6 +640,16 @@ function renderTask(job) {
     updateMixControls();
   }
 }
+
+$("cancel-job").addEventListener("click", async () => {
+  if (!state.selected) return;
+  const response = await fetch("/api/jobs/" + state.selected + "/cancel", {
+    method: "POST", headers: { "X-MusicSep-Upload": "1" },
+  });
+  const data = await response.json();
+  if (!response.ok) showAlert(data.error || "无法取消任务。");
+  else $("cancel-job").disabled = true;
+});
 
 function renderHistory() {
   $("history-count").textContent = state.jobs.length;
@@ -907,7 +923,7 @@ function modelRow(kind) {
   const picker = document.createElement("input");
   picker.type = "file";
   picker.hidden = true;
-  picker.accept = kind === "two" ? ".ckpt" : ".th";
+  picker.accept = kind === "six" ? ".th" : ".ckpt";
   const actions = document.createElement("div");
   actions.className = "model-actions";
   function button(text, action) {
@@ -924,21 +940,78 @@ function modelRow(kind) {
     return postModel(`${kind}/${action}`, body).catch(error => modelError(error.message));
   };
   const importButton = button("导入权重", () => picker.click());
+  if (kind === "six_sw") {
+    const configPicker = document.createElement("input");
+    configPicker.type = "file";
+    configPicker.accept = ".yaml,.yml";
+    configPicker.hidden = true;
+    button("导入 YAML 配置", () => configPicker.click());
+    configPicker.addEventListener("change", () => {
+      const file = configPicker.files[0];
+      configPicker.value = "";
+      if (file) perform("import-config", file);
+    });
+    row.append(configPicker);
+  }
   const download = button("下载", () => perform("download"));
   const cancel = button("取消", () => perform("cancel"));
+  const urlForm = document.createElement("form");
+  const weightUrl = document.createElement("input");
+  weightUrl.type = "url";
+  weightUrl.placeholder = "权重 HTTPS 地址";
+  weightUrl.required = true;
+  weightUrl.setAttribute("aria-label", "权重 HTTPS 地址");
+  urlForm.append(weightUrl);
+  const configUrl = document.createElement("input");
+  if (kind === "six_sw") {
+    configUrl.type = "url";
+    configUrl.placeholder = "YAML 配置 HTTPS 地址";
+    configUrl.required = true;
+    configUrl.setAttribute("aria-label", "YAML 配置 HTTPS 地址");
+    urlForm.append(configUrl);
+  }
+  const install = document.createElement("button");
+  const network = document.createElement("select");
+  network.setAttribute("aria-label", "下载网络方式");
+  for (const [value, text] of [["direct", "直接连接"], ["system", "系统代理"], ["proxy", "自定义 HTTP 代理"]]) {
+    const option = document.createElement("option");
+    option.value = value;
+    option.textContent = text;
+    network.append(option);
+  }
+  const proxyUrl = document.createElement("input");
+  proxyUrl.type = "url";
+  proxyUrl.placeholder = "HTTP 代理地址";
+  proxyUrl.setAttribute("aria-label", "HTTP 代理地址");
+  proxyUrl.hidden = true;
+  network.addEventListener("change", () => { proxyUrl.hidden = network.value !== "proxy"; });
+  urlForm.append(network, proxyUrl);
+  install.className = "download-link";
+  install.textContent = "从地址安装 / 继续";
+  urlForm.append(install);
+  urlForm.addEventListener("submit", event => {
+    event.preventDefault();
+    perform("download-url", JSON.stringify({weight_url: weightUrl.value, config_url: configUrl.value,
+      network: network.value, proxy_url: proxyUrl.value,
+      force: modelSnapshot?.models[kind]?.status === "ready"}));
+  });
+  const remove = button("删除模型", () => {
+    if (window.confirm(`确定删除 ${modelSnapshot.models[kind].name} 的本地模型文件？`)) perform("delete");
+  });
   picker.addEventListener("change", () => {
     const file = picker.files[0];
     picker.value = "";
     if (file) perform("import", file);
   });
-  row.append(label, details, source, feedback, progress, actions, picker);
+  row.append(label, details, source, feedback, progress, actions, urlForm, picker);
   $("model-list").append(row);
-  const controls = {label, details, source, feedback, progress, download, cancel, importButton};
+  const controls = {label, details, source, feedback, progress, download, cancel, importButton, install, remove};
   modelRows.set(kind, controls);
   return controls;
 }
 
 function renderModels(snapshot) {
+  $("mode-sw").hidden = !Object.hasOwn(snapshot.models, "six_sw");
   const first = !modelSnapshot;
   const changed = first || modelSnapshot.directory !== snapshot.directory || modelSnapshot.proxy !== snapshot.proxy;
   modelSnapshot = snapshot;
@@ -957,7 +1030,7 @@ function renderModels(snapshot) {
     c.label.textContent = `${model.name} · ${ready ? "已校验" : model.status === "invalid" ? "文件校验失败" : "未安装"}`;
     c.details.textContent = `${model.filename} · ${(model.size / 1048576).toFixed(1)} MiB · ${model.license}`;
     c.source.textContent = model.source;
-    c.feedback.textContent = running ? `${((transfer.received || 0) / 1048576).toFixed(1)} MiB 已传输 · ${((transfer.speed || 0) / 1048576).toFixed(1)} MiB/s · 剩余 ${((model.size - (transfer.received || 0)) / 1048576).toFixed(1)} MiB` :
+    c.feedback.textContent = running ? `${((transfer.received || 0) / 1048576).toFixed(1)} MiB 已传输 · ${((transfer.speed || 0) / 1048576).toFixed(1)} MiB/s · 预计剩余 ${transfer.speed > 0 ? Math.ceil((model.size - (transfer.received || 0)) / transfer.speed) + " 秒" : "计算中"}` :
       transfer.error || (transfer.status === "cancelled" ? "已取消" : "");
     c.progress.hidden = !running;
     c.progress.max = model.size;
@@ -967,8 +1040,11 @@ function renderModels(snapshot) {
     c.download.disabled = running || ready;
     c.download.textContent = ["failed", "cancelled"].includes(transfer.status) ? "重试下载" : "下载";
     c.cancel.hidden = !running;
+    c.install.disabled = running;
+    c.install.textContent = ready ? "从地址重新安装" : "从地址安装 / 继续";
+    c.remove.disabled = running || model.status === "missing";
   }
-  $("model-overview").textContent = `${installed} / 2 已安装`;
+  $("model-overview").textContent = `${installed} / ${Object.keys(snapshot.models).length} 已校验`;
   refreshButton();
 }
 
