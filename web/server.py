@@ -10,6 +10,7 @@ import re
 import socket
 import subprocess
 import sys
+import tempfile
 import threading
 import time
 import uuid
@@ -28,6 +29,7 @@ sys.path.insert(0, str(ROOT / "scripts"))
 from audio_formats import ENCRYPTED_EXTENSIONS, encrypted_extension
 from model_manager import MODELS, ModelStore
 from ffmpeg_manager import FFmpegStore
+from stem_audio import export_mix, stem_levels, silence_state
 MODES = {
     "two": ("vocals", "instrumental"),
     "six": ("vocals", "drums", "bass", "guitar", "piano", "other"),
@@ -139,7 +141,7 @@ class JobStore:
 
 
 def consume_process(store: JobStore, job_id: str, args: list[str], log, *, verification: bool = False, env=None) -> None:
-    command = [sys.executable, "-E", "-B", "-u", *args]
+    command = [sys.executable, "-E", "-B", "-u", "-X", "faulthandler", *args]
     failure_message = None
     with subprocess.Popen(
         command, cwd=ROOT, env=env, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
@@ -180,7 +182,12 @@ def consume_process(store: JobStore, job_id: str, args: list[str], log, *, verif
                     store.update(job_id, progress=phase[0], stage=phase[1])
         code = child.wait()
     if code:
-        raise RuntimeError(failure_message or f"处理脚本退出，错误代码 {code}。请展开运行日志查看详细原因。")
+        detail = f"{Path(args[0]).name} PID={child.pid} exit={code} (0x{code & 0xffffffff:08X})"
+        log.write(detail + "\n")
+        log.flush()
+        store.add_log(job_id, detail)
+        hint = " 可用 MusicSplit.exe --cpu 重试；原生崩溃模块请查看 Windows 应用程序事件。" if code & 0xffffffff == 0xC0000409 else ""
+        raise RuntimeError(failure_message or f"处理脚本退出：{detail}。{hint}")
 
 
 def process_job(store: JobStore, job_id: str, source: Path, model_dir: Path | None = None, ffmpeg=None) -> None:
@@ -251,6 +258,16 @@ def process_job(store: JobStore, job_id: str, source: Path, model_dir: Path | No
             {"stem": stem, "name": f"{stem}.wav", "size": (result / f"{stem}.wav").stat().st_size}
             for stem in MODES[job["mode"]]
         ]
+        try:
+            reference = stem_levels(source)["rms"]
+        except (OSError, RuntimeError, ValueError):
+            reference = None
+        for file in files:
+            try:
+                levels = stem_levels(result / file["name"])
+                file["audibility"] = silence_state(levels, reference)
+            except (OSError, RuntimeError, ValueError) as exc:
+                store.add_log(job_id, f"静音检测不可用 ({file['stem']}): {exc}")
         store.update(
             job_id, status="completed", progress=100, stage="分离完成",
             files=files, result_dir=str(result.relative_to(directory)),
@@ -291,6 +308,8 @@ class WebServer(ThreadingHTTPServer):
             self.store = store if isinstance(store, JobStore) else JobStore(store)
             self.models = ModelStore(ROOT)
             self.ffmpeg = FFmpegStore(ROOT)
+            self.mixes = set()
+            self.mix_lock = threading.Lock()
         except Exception:
             self.server_close()
             raise
@@ -415,6 +434,28 @@ class Handler(BaseHTTPRequestHandler):
                 if len(parts) == 5 and parts[3] == "audio":
                     path = self.server.store.result_file(job_id, parts[4])
                     return self.serve_file(path, download=parse_qs(parsed.query).get("download") == ["1"])
+                if len(parts) == 4 and parts[3] == "mix" and self.command == "GET":
+                    query = parse_qs(parsed.query)
+                    stems = list(dict.fromkeys(query.get("stem", [])))
+                    job = self.server.store.detail(job_id)
+                    if not stems or not set(stems).issubset(MODES[job["mode"]]):
+                        return self.error("选择至少一条有效音轨。")
+                    paths = [self.server.store.result_file(job_id, f"{stem}.wav") for stem in stems]
+                    with self.server.mix_lock:
+                        if job_id in self.server.mixes:
+                            return self.error("此任务已在导出。", HTTPStatus.CONFLICT)
+                        self.server.mixes.add(job_id)
+                    try:
+                        with tempfile.TemporaryDirectory(prefix="musicsep-mix-") as scratch:
+                            file = Path(scratch) / ("mix-" + "+".join(stems) + ".wav")
+                            try:
+                                export_mix(paths, file)
+                            except (OSError, RuntimeError, ValueError) as exc:
+                                return self.error(f"混音导出失败：{exc}")
+                            return self.serve_file(file, download=True)
+                    finally:
+                        with self.server.mix_lock:
+                            self.server.mixes.discard(job_id)
             except (KeyError, FileNotFoundError):
                 return self.error("任务或音轨不存在。", HTTPStatus.NOT_FOUND)
         return self.error("页面不存在。", HTTPStatus.NOT_FOUND)

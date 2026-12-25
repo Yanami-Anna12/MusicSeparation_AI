@@ -94,7 +94,7 @@ def install_shared_ffmpeg(archive: Path | None, target: Path) -> None:
     )
 
 
-def compile_launcher(destination: Path) -> None:
+def compile_launcher(destination: Path, *, lightweight: bool = False) -> None:
     compiler = Path(os.environ["SystemRoot"]) / "Microsoft.NET" / "Framework64" / "v4.0.30319" / "csc.exe"
     if not compiler.is_file():
         raise RuntimeError("The Windows .NET Framework C# compiler is required to build MusicSplit.exe.")
@@ -111,7 +111,44 @@ def compile_launcher(destination: Path) -> None:
     ], check=True)
     shutil.copy2(ROOT / "launcher" / "MusicSplit.exe.config", destination.with_suffix(".exe.config"))
     if destination.parent.resolve() != ROOT:
-        shutil.copytree(webview, destination.parent / "tools" / "webview2", dirs_exist_ok=True)
+        target = destination.parent / "tools" / "webview2"
+        if lightweight:
+            target.mkdir(parents=True)
+            for name in ("Microsoft.Web.WebView2.Core.dll", "Microsoft.Web.WebView2.WinForms.dll",
+                         "WebView2Loader.dll", "LICENSE.txt", "NOTICE.txt", "SOURCE.txt"):
+                shutil.copy2(webview / name, target / name)
+        else:
+            shutil.copytree(webview, target, dirs_exist_ok=True)
+
+
+def build_launcher_zip(output):
+    name = "MusicSeparation_AI-v0.1.1-win-x64-launcher"
+    output.mkdir(parents=True, exist_ok=True)
+    archive = output / (name + ".zip")
+    checksum = archive.with_suffix(".zip.sha256")
+    partial = archive.with_suffix(".zip.part")
+    if any(path.exists() for path in (archive, checksum, partial)):
+        raise FileExistsError(archive)
+    with tempfile.TemporaryDirectory(prefix="musicsep-launcher-", dir=output) as scratch:
+        stage = Path(scratch)
+        ignore = shutil.ignore_patterns("__pycache__", "*.pyc", "*.part", "*.tmp", "download_model.py", "run_pipeline.ps1")
+        for folder in ("scripts", "web"):
+            shutil.copytree(ROOT / folder, stage / folder, ignore=ignore)
+        for asset in MODEL_ASSETS:
+            target = stage / "models" / asset
+            target.parent.mkdir(parents=True, exist_ok=True)
+            shutil.copy2(ROOT / "models" / asset, target)
+        for name_source in ("LICENSE", "README.md", "CHANGELOG.md", "requirements.lock.txt",
+                            "docs/THIRD_PARTY_LICENSES.md", "docs/RELEASE_NOTES_V0.1.1.md"):
+            target = stage / name_source
+            target.parent.mkdir(parents=True, exist_ok=True)
+            shutil.copy2(ROOT / name_source, target)
+        compile_launcher(stage / "MusicSplit.exe", lightweight=True)
+        write_archive(partial, [(path, path.relative_to(stage)) for path in stage.rglob("*")], name, 6, GITHUB_ASSET_LIMIT)
+    digest = sha256_file(partial)
+    partial.rename(archive)
+    checksum.write_text(f"{digest}  {archive.name}\n", encoding="ascii")
+    print(archive)
 
 
 def write_archive(partial, entries, name, level, limit=None):
@@ -153,9 +190,13 @@ def main():
     reuse.add_argument("--runtime-source", type=Path, help="Read an existing uninitialized packed runtime")
     parser.add_argument("--release-split", action="store_true", help="Build a weight-free ZIP and required CUDA overlay")
     parser.add_argument("--launcher-only", action="store_true", help="Compile MusicSplit.exe in the project directory")
+    parser.add_argument("--launcher-zip", action="store_true", help="Build the lightweight v0.1.1 Windows launcher ZIP")
     args = parser.parse_args()
     if args.launcher_only:
         compile_launcher(ROOT / "MusicSplit.exe")
+        return
+    if args.launcher_zip:
+        build_launcher_zip(args.output.resolve())
         return
     output = args.output.resolve()
     name = args.release_name or ("MusicSplit-win64-slim" if args.profile == "slim" else "MusicSplit-win64")

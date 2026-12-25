@@ -46,10 +46,12 @@ def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--port", type=int, default=0)
     parser.add_argument("--prepare-only", action="store_true")
+    parser.add_argument("--external-runtime", action="store_true", help="Use a separately validated Python runtime")
     args = parser.parse_args()
     for stream in (sys.stdout, sys.stderr):
         stream.reconfigure(encoding="utf-8", errors="replace")
-    prepare_runtime()
+    if not args.external_runtime:
+        prepare_runtime()
     if args.prepare_only:
         return
     sys.argv = [str(ROOT / "web" / "server.py"), "--port", str(args.port), "--no-browser"]

@@ -240,3 +240,5 @@ footer { color: #697488; font-size: 10px; display: flex; align-items: center; ju
 .model-store-row { display: grid; gap: 8px; border-top: 1px solid #34394a; padding: 14px 0; }
 .model-store-row code { overflow-wrap: anywhere; color: var(--muted, #a7aece); }
 .model-store-row progress { width: 100%; }
+.track.track-inactive { opacity: .55; }
+.track.track-inactive:focus-within { opacity: .85; }

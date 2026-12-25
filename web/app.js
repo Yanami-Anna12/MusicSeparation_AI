@@ -42,7 +42,7 @@ let followLog = true;
 class SampleMixer {
   constructor(files, notify) {
     this.tracks = files.map((file) => ({
-      id: file.stem, url: file.url, selected: true, volume: 1,
+      id: file.stem, url: file.url, selected: !["silent", "quiet"].includes(file.audibility), volume: 1,
       buffer: null, gain: null, source: null,
     }));
     this.notify = notify;
@@ -428,6 +428,7 @@ function updateMixControls() {
   $("mix-select-all").checked = selected.length === mixer.tracks.length;
   $("mix-select-all").indeterminate = selected.length > 0 && selected.length < mixer.tracks.length;
   $("mix-play").disabled = Boolean(mixer.starting) || (!selected.length && !mixer.playing);
+  $("mix-export").disabled = !selected.length || state.exporting;
   $("mix-play").textContent = mixer.starting ? "正在加载音轨…" : mixer.playing ? "Ⅱ 暂停播放" : "▶ 播放所选";
   $("mix-restart").disabled = !mixer.ready;
   $("mix-seek").max = mixer.totalFrames;
@@ -437,7 +438,7 @@ function updateMixControls() {
     $("mix-seek").value = frame;
     updateMixTime(frame);
   }
-  $("mix-hint").textContent = mixer.error || (mixer.starting
+  $("mix-hint").textContent = mixer.error || (!selected.length ? "请先勾选至少一条音轨，再试听或导出。" : mixer.starting
     ? "正在预载音轨 " + mixer.loaded + " / " + mixer.tracks.length + "，准备精确同步播放…"
     : mixer.ready
       ? "采样级同步 · " + (mixer.sampleRate / 1000).toFixed(1) + " kHz · 勾选音轨即从同一采样位置加入。"
@@ -447,6 +448,7 @@ function updateMixControls() {
     const track = mixer.tracks.find((item) => item.id === row.dataset.stem);
     if (!track) continue;
     row.querySelector(".track-select input").checked = track.selected;
+    row.classList.toggle("track-inactive", row.dataset.quiet === "true" && !track.selected);
     row.querySelector(".track-solo").classList.toggle("active", track.selected && selected.length === 1);
     row.querySelector(".track-solo").setAttribute("aria-pressed", String(track.selected && selected.length === 1));
   }
@@ -565,6 +567,7 @@ function renderTask(job) {
       const row = document.createElement("div");
       row.className = "track";
       row.dataset.stem = file.stem;
+      row.dataset.quiet = String(["silent", "quiet"].includes(file.audibility));
       const select = document.createElement("label");
       select.className = "track-select";
       const checkbox = document.createElement("input");
@@ -581,7 +584,7 @@ function renderTask(job) {
       const title = document.createElement("strong");
       title.textContent = stemNames[file.stem] || file.stem;
       const detail = document.createElement("small");
-      detail.textContent = "WAV · " + humanSize(file.size);
+      detail.textContent = "WAV · " + humanSize(file.size) + (file.audibility === "silent" ? " · 静音" : file.audibility === "quiet" ? " · 近乎静音" : "");
       label.append(title, detail);
       name.append(icon, label);
       const url = "/api/jobs/" + job.id + "/audio/" + encodeURIComponent(file.name);
@@ -828,6 +831,19 @@ $("mix-play").addEventListener("click", () => {
     $("decoded-audio").pause();
     mixer.play();
   }
+});
+$("mix-export").addEventListener("click", () => {
+  const selected = mixer?.tracks.filter(track => track.selected) || [];
+  if (!selected.length || state.exporting || !state.renderedTracks) return;
+  state.exporting = true;
+  updateMixControls();
+  const query = new URLSearchParams();
+  selected.forEach(track => query.append("stem", track.id));
+  const link = document.createElement("a");
+  link.href = `/api/jobs/${state.renderedTracks}/mix?${query}`;
+  link.download = `mix-${selected.map(track => track.id).join("+")}.wav`;
+  link.click();
+  setTimeout(() => { state.exporting = false; if (mixer) updateMixControls(); }, 3000);
 });
 $("mix-restart").addEventListener("click", () => mixer?.seek(0));
 $("mix-seek").addEventListener("input", (event) => {

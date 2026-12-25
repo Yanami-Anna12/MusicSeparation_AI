@@ -10,7 +10,7 @@ import tempfile
 import threading
 import zipfile
 
-from model_manager import download_weight, verify_file
+from model_manager import download_weight
 
 ARCHIVE = "ffmpeg-n8.1.4-43-gfc652537fd-win64-lgpl-shared-8.1.zip"
 RELEASE = "https://github.com/FFmpeg-Builds/FFmpeg-Builds/releases/tag/autobuild-2026-12-21-12-44"
@@ -62,7 +62,14 @@ class FFmpegStore:
             pass
 
     def discover(self):
-        paths = [self.imported, self.cache / ARCHIVE.removesuffix(".zip") / "bin",
+        installed = None
+        try:
+            slot = (self.cache / "installed.txt").read_text(encoding="ascii").strip()
+            if re.fullmatch(r"install-[a-z0-9_]+", slot):
+                installed = self.cache / slot / ARCHIVE.removesuffix(".zip") / "bin"
+        except (OSError, UnicodeError):
+            pass
+        paths = [self.imported, installed, self.cache / ARCHIVE.removesuffix(".zip") / "bin",
                  self.root / "tools" / "ffmpeg", self.root / "tools" / "ffmpeg" / "bin", self.root]
         paths.extend(Path(path.strip('"')) for path in os.get_exec_path() if path and Path(path.strip('"')).is_absolute())
         for path in paths:
@@ -115,8 +122,8 @@ class FFmpegStore:
             part = self.cache / (ARCHIVE + ".part")
             download_weight(Archive(), part, proxy, threading.Event(), update)
             folder = ARCHIVE.removesuffix(".zip")
-            with tempfile.TemporaryDirectory(prefix="install-", dir=self.cache) as scratch:
-                root = Path(scratch)
+            root = Path(tempfile.mkdtemp(prefix="install-", dir=self.cache))
+            try:
                 with zipfile.ZipFile(part) as bundle:
                     for member in bundle.infolist():
                         path = Path(member.filename)
@@ -126,9 +133,17 @@ class FFmpegStore:
                 if not version(root / folder / "bin"):
                     raise ValueError("FFmpeg 启动校验失败。")
                 with self.lock:
-                    (root / folder).rename(self.cache / folder)
+                    marker = self.cache / "installed.tmp"
+                    marker.write_text(root.name, encoding="ascii")
+                    marker.replace(self.cache / "installed.txt")
                     self.transfer["status"] = "completed"
-            part.unlink(missing_ok=True)
+            except Exception:
+                shutil.rmtree(root, ignore_errors=True)
+                raise
+            try:
+                part.unlink(missing_ok=True)
+            except OSError:
+                pass  # The verified installation remains usable if the archive is locked.
         except (OSError, ValueError, zipfile.BadZipFile) as exc:
             with self.lock:
                 self.transfer.update(status="failed", error=str(exc))

@@ -90,6 +90,9 @@ internal sealed class Launcher : Form
                         throw new FileNotFoundException("便携包不完整。请将主 ZIP 和 runtime-cuda ZIP 解压到同一位置，然后重新启动。");
             await EnsureWebViewRuntime();
             if (closing) return;
+            status.Text = "正在检查分轨运行环境……";
+            string python = await ResolvePython();
+            if (closing) return;
 
             string profile = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),
                 "MusicSplit", "WebView2", profileKey);
@@ -123,7 +126,7 @@ internal sealed class Launcher : Form
             };
             core.ProcessFailed += delegate { if (!closing) Fail("应用界面进程已停止，请关闭应用后重试。"); };
             status.Text = "正在启动本地分轨服务……";
-            StartBackend();
+            StartBackend(python);
         }
         catch (Exception error)
         {
@@ -144,7 +147,12 @@ internal sealed class Launcher : Form
 
         string installer = Path.Combine(root, "tools", "webview2", "MicrosoftEdgeWebView2RuntimeInstallerX64.exe");
         if (!File.Exists(installer))
-            throw new FileNotFoundException("当前电脑缺少 WebView2，请使用应用内提供的离线安装程序。");
+        {
+            if (MessageBox.Show("此电脑缺少 WebView2。是否打开微软官方下载安装页面？安装后请重新打开 MusicSplit。",
+                "MusicSplit", MessageBoxButtons.YesNo, MessageBoxIcon.Information) == DialogResult.Yes)
+                Process.Start(new ProcessStartInfo("https://developer.microsoft.com/microsoft-edge/webview2/") { UseShellExecute = true });
+            throw new InvalidOperationException("请安装 Microsoft WebView2 Evergreen Runtime 后重试。");
+        }
         if (MessageBox.Show("此电脑尚未安装 WebView2 界面运行组件。是否使用随应用提供的离线安装包安装？",
             "MusicSplit", MessageBoxButtons.YesNo, MessageBoxIcon.Information) != DialogResult.Yes)
             throw new InvalidOperationException("需要安装 WebView2 才能显示应用界面。");
@@ -162,33 +170,165 @@ internal sealed class Launcher : Form
         CoreWebView2Environment.GetAvailableBrowserVersionString();
     }
 
-    private void StartBackend()
+    private ProcessStartInfo PythonInfo(string python, string arguments, bool forceCpu)
+    {
+        string runtime = Path.GetDirectoryName(python);
+        ProcessStartInfo info = new ProcessStartInfo(python, arguments);
+        info.WorkingDirectory = root;
+        info.UseShellExecute = false;
+        info.CreateNoWindow = true;
+        info.RedirectStandardOutput = true;
+        info.RedirectStandardError = true;
+        info.StandardOutputEncoding = Encoding.UTF8;
+        info.StandardErrorEncoding = Encoding.UTF8;
+        info.EnvironmentVariables.Remove("PYTHONHOME");
+        info.EnvironmentVariables.Remove("PYTHONPATH");
+        info.EnvironmentVariables.Remove("CONDA_PREFIX");
+        info.EnvironmentVariables["MUSICSEP_DEVICE"] = forceCpu ? "cpu" : "auto";
+        if (forceCpu) info.EnvironmentVariables["CUDA_VISIBLE_DEVICES"] = "-1";
+        info.EnvironmentVariables["PATH"] = String.Join(";", new string[] {
+            runtime, Path.Combine(runtime, "Library", "bin"), Path.Combine(runtime, "Scripts"),
+            Path.Combine(root, "tools", "ffmpeg"), info.EnvironmentVariables["PATH"]
+        });
+        return info;
+    }
+
+    private async Task<string> ResolvePython()
+    {
+        string managed = Path.Combine(root, "runtime-managed");
+        string cudaPython = Path.Combine(managed, "cuda", "python", "python.exe");
+        string cpuPython = Path.Combine(managed, "cpu", "python", "python.exe");
+        string nearby = Path.Combine(root, "runtime", "python.exe");
+        string configured = Environment.GetEnvironmentVariable("MUSICSEP_PYTHON_EXE");
+        string[] candidates = cpu ? new string[] { configured, nearby, cpuPython, cudaPython }
+                                  : new string[] { configured, nearby, cudaPython, cpuPython };
+        foreach (string candidate in candidates)
+        {
+            if (await Task.Run(() => RuntimeReady(candidate, false)))
+            {
+                WriteLog("Reusing Python runtime: " + candidate);
+                return candidate;
+            }
+            if (closing) throw new OperationCanceledException();
+        }
+        while (!closing)
+        {
+            DialogResult choice = MessageBox.Show(
+                "需要联网初始化 Python 与 PyTorch。位置：\r\n" + managed +
+                "\r\n\r\n是：安装 NVIDIA CUDA 版（约 3.5 GB 下载，预留 10 GB）。" +
+                "\r\n否：安装 CPU 版（约 0.9 GB 下载，预留 4 GB）。\r\n取消：暂不安装。" +
+                "\r\n组件从 Astral、PyTorch 和 PyPI 获取，适用各自的许可。模型另行导入。",
+                "初始化 MusicSplit", MessageBoxButtons.YesNoCancel, MessageBoxIcon.Information);
+            if (choice == DialogResult.Cancel) throw new InvalidOperationException("尚未初始化运行环境。重新打开应用可以安装。");
+            bool useCuda = choice == DialogResult.Yes;
+            string selected = useCuda ? cudaPython : cpuPython;
+            status.Text = "正在初始化运行环境。请保持联网，详细进度见 logs\\launcher.log。";
+            try
+            {
+                await Task.Run(() => InstallPython(selected, useCuda));
+                return selected;
+            }
+            catch (Exception error)
+            {
+                WriteLog(error.ToString());
+                if (closing || MessageBox.Show(error.Message + "\r\n详见 logs\\launcher.log。是否重试？",
+                    "MusicSplit 初始化失败", MessageBoxButtons.RetryCancel, MessageBoxIcon.Warning) != DialogResult.Retry) throw;
+            }
+        }
+        throw new OperationCanceledException();
+    }
+
+    private bool RuntimeReady(string python, bool cudaBuild)
+    {
+        if (String.IsNullOrWhiteSpace(python) || !Path.IsPathRooted(python) || !File.Exists(python)) return false;
+        string probe = "import sys,struct; assert sys.version_info[:2] == (3,11) and struct.calcsize('P') == 8; " +
+            "import torch,numpy,soundfile,requests,yaml,onnxruntime; from audio_separator.separator import Separator; " +
+            "assert torch.__version__.split('+')[0] == '2.5.1'" + (cudaBuild ? " and torch.version.cuda == '12.1'" : "");
+        try { return RunSetup(PythonInfo(python, "-I -B -c \"" + probe + "\"", !cudaBuild), 45, null) == 0; }
+        catch (Exception error) { WriteLog(error.Message); return false; }
+    }
+
+    private int RunSetup(ProcessStartInfo info, int seconds, ProcessJob group)
+    {
+        using (Process process = new Process { StartInfo = info })
+        {
+            process.OutputDataReceived += delegate(object sender, DataReceivedEventArgs args) { WriteLog(args.Data); };
+            process.ErrorDataReceived += delegate(object sender, DataReceivedEventArgs args) { WriteLog(args.Data); };
+            process.Start();
+            try
+            {
+                if (group != null) group.Add(process);
+                process.BeginOutputReadLine();
+                process.BeginErrorReadLine();
+                if (!process.WaitForExit(seconds * 1000)) throw new TimeoutException("运行环境初始化步骤超时。");
+                process.WaitForExit();
+                return process.ExitCode;
+            }
+            finally { if (!process.HasExited) process.Kill(); }
+        }
+    }
+
+    private void InstallPython(string python, bool useCuda)
+    {
+        const string url = "https://github.com/astral-sh/python-build-standalone/releases/download/20261215/cpython-3.11.18%2B20261215-x86_64-pc-windows-msvc-install_only.tar.gz";
+        const string sha = "5a58e2f6b1dae96d8c6494b9d6452ef428498a6513a6097a157a6569f7aeb489";
+        string slot = Path.GetDirectoryName(Path.GetDirectoryName(python));
+        long minimum = (useCuda ? 10L : 4L) * 1024 * 1024 * 1024;
+        if (new DriveInfo(Path.GetPathRoot(slot)).AvailableFreeSpace < minimum)
+            throw new IOException("可用磁盘空间不足以初始化所选运行环境。");
+        string requirements = Path.Combine(root, "requirements.lock.txt");
+        if (!File.Exists(requirements)) throw new FileNotFoundException("缺少 requirements.lock.txt，请重新解压启动包。");
+        Directory.CreateDirectory(slot);
+        using (ProcessJob group = new ProcessJob())
+        {
+            setupJob = group;
+            try
+            {
+                if (!File.Exists(python))
+                {
+                    string archive = Path.Combine(slot, "python-3.11.18.tar.gz");
+                    ServicePointManager.SecurityProtocol |= SecurityProtocolType.Tls12;
+                    if (!File.Exists(archive))
+                        using (WebClient client = new WebClient())
+                        {
+                            client.DownloadFile(url, archive + ".part");
+                            File.Move(archive + ".part", archive);
+                        }
+                    using (SHA256 checksum = SHA256.Create())
+                    using (FileStream file = File.OpenRead(archive))
+                        if (!String.Equals(BitConverter.ToString(checksum.ComputeHash(file)).Replace("-", ""), sha, StringComparison.OrdinalIgnoreCase))
+                            throw new InvalidDataException("Python 下载校验失败。请移走未通过校验的初始化归档后重试。\r\n" + archive);
+                    string tar = Path.Combine(Environment.SystemDirectory, "tar.exe");
+                    ProcessStartInfo extract = PythonInfo(tar, "-xf \"" + archive + "\" -C \"" + slot + "\"", false);
+                    if (RunSetup(extract, 240, group) != 0 || !File.Exists(python)) throw new IOException("无法解压 Python 运行环境。");
+                }
+                string tier = useCuda ? "cu121" : "cpu";
+                string lockPath = Path.Combine(slot, "pypi.lock.txt");
+                File.WriteAllLines(lockPath, Array.FindAll(File.ReadAllLines(requirements), line =>
+                    !line.StartsWith("--") && !Regex.IsMatch(line, @"^(torch|torchaudio|torchvision)==")), new UTF8Encoding(false));
+                string pip = "-I -B -m pip --isolated --disable-pip-version-check install --only-binary=:all: --no-deps ";
+                if (RunSetup(PythonInfo(python, pip + "--index-url https://download.pytorch.org/whl/" + tier +
+                    " torch==2.5.1+" + tier + " torchvision==0.20.1+" + tier + " torchaudio==2.5.1+" + tier, !useCuda), 7200, group) != 0 ||
+                    RunSetup(PythonInfo(python, pip + "--index-url https://pypi.org/simple -r \"" + lockPath + "\"", !useCuda), 3600, group) != 0 ||
+                    RunSetup(PythonInfo(python, "-I -B -m pip check", !useCuda), 60, group) != 0 || !RuntimeReady(python, useCuda))
+                    throw new InvalidOperationException("依赖安装或兼容性检查失败。已安装的文件会在重试时复用。");
+            }
+            finally { setupJob = null; }
+        }
+    }
+
+    private ProcessJob setupJob;
+
+    private void StartBackend(string python)
     {
         try
         {
-            string runtime = Path.Combine(root, "runtime");
-            string python = Path.Combine(runtime, "python.exe");
             string script = Path.Combine(root, "scripts", "launch_app.py");
             if (!File.Exists(python) || !File.Exists(script))
                 throw new FileNotFoundException("缺少随应用提供的运行环境，请完整保留 MusicSplit 文件夹。");
-            ProcessStartInfo info = new ProcessStartInfo(python, "-E -B -u \"" + script + "\"");
-            info.WorkingDirectory = root;
-            info.UseShellExecute = false;
-            info.CreateNoWindow = true;
-            info.RedirectStandardOutput = true;
-            info.RedirectStandardError = true;
-            info.StandardOutputEncoding = Encoding.UTF8;
-            info.StandardErrorEncoding = Encoding.UTF8;
-            info.EnvironmentVariables.Remove("PYTHONHOME");
-            info.EnvironmentVariables.Remove("PYTHONPATH");
-            info.EnvironmentVariables.Remove("CONDA_PREFIX");
-            info.EnvironmentVariables["MUSICSEP_DEVICE"] = cpu ? "cpu" : "auto";
-            if (cpu)
-                info.EnvironmentVariables["CUDA_VISIBLE_DEVICES"] = "-1";
-            info.EnvironmentVariables["PATH"] = String.Join(";", new string[] {
-                runtime, Path.Combine(runtime, "Library", "bin"), Path.Combine(runtime, "Scripts"),
-                Path.Combine(root, "tools", "ffmpeg"), info.EnvironmentVariables["PATH"]
-            });
+            bool bundled = String.Equals(python, Path.Combine(root, "runtime", "python.exe"), StringComparison.OrdinalIgnoreCase) &&
+                File.Exists(Path.Combine(root, "runtime", "Scripts", "conda-unpack-script.py"));
+            ProcessStartInfo info = PythonInfo(python, "-E -B -u \"" + script + "\"" + (bundled ? "" : " --external-runtime"), cpu);
 
             processJob = new ProcessJob();
             backend = new Process { StartInfo = info, EnableRaisingEvents = true };
@@ -319,6 +459,7 @@ internal sealed class Launcher : Form
             return;
         }
         closing = true;
+        if (setupJob != null) setupJob.Dispose();
         if (workspace != null) workspace.Dispose();
         if (processJob != null) processJob.Dispose();
         if (backend != null) backend.Dispose();

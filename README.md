@@ -1,5 +1,7 @@
 # MusicSeparation_AI
 
+**v0.1.1 Windows 轻量启动包**。解压后双击 `MusicSplit.exe`。应用会复用兼容环境，或在确认后联网获取所需运行库。首次启动需要 WebView2，分轨需要导入有权使用的模型，FFmpeg 按需获取。环境就绪后可以离线处理普通音频。参见 [v0.1.1 发行说明](docs/RELEASE_NOTES_V0.1.1.md)。
+
 ## 许可证
 
 Yanami-Anna12 有权授权的项目原创代码采用 [MIT License](LICENSE)。第三方代码及依赖、模型权重和运行库分别遵循各自的许可条款，项目的 MIT 授权不延伸至这些内容。参见 [第三方依赖与模型授权清单](docs/THIRD_PARTY_LICENSES.md)。
@@ -8,9 +10,9 @@ Yanami-Anna12 有权授权的项目原创代码采用 [MIT License](LICENSE)。�
 
 GitHub 仓库包含源码、文档、模型配置和实验代码。便携运行环境、第三方运行库、模型权重、音频和任务数据单独保存在本地。克隆源码后，请参考 [安装记录](docs/INSTALLATION.md) 和 [便携版说明](docs/PORTABLE.md) 准备依赖、模型及运行组件。
 
-## Windows 便携版
+## Windows 启动包
 
-把主 ZIP 和 `-runtime-cuda.zip` 解压到同一父目录，合并同名应用文件夹，然后双击 `MusicSplit.exe`。两份 ZIP 自带 Python、PyTorch CPU/CUDA和 WebView2 组件。没有可用的 NVIDIA CUDA 时自动使用 CPU。详细系统要求、校验方法及打包命令见 [便携版说明](docs/PORTABLE.md) 和 [v0.1.0 发布说明](docs/RELEASE_NOTES_V0.1.0.md)。
+从 [GitHub Releases](https://github.com/Yanami-Anna12/MusicSeparation_AI/releases) 下载 `MusicSeparation_AI-v0.1.1-win-x64-launcher.zip` 和对应 `.sha256`。用 `Get-FileHash -Algorithm SHA256` 核对 ZIP，解压到可写目录后双击 `MusicSplit.exe`。首次安装可选择 CPU 或 NVIDIA CUDA。旧的双 ZIP 打包说明仅适用于本地开发构建。使用细节见 [v0.1.1 发行说明](docs/RELEASE_NOTES_V0.1.1.md)。
 
 | 模式 | 模型 | 结果 |
 | --- | --- | --- |
