@@ -40,6 +40,8 @@ https://github.com/nomadkaraoke/python-audio-separator/releases/download/model-c
 
 下载由 [scripts/download_model.py](../scripts/download_model.py) 完成，支持 Range 断点续传，
 先写 `.part`，大小和 SHA-256 都通过后才原子替换为正式文件。不会覆盖 input 中的音频。
+应用内模型中心也登记了上述 checkpoint 地址，点击「下载安装」即可直接获取，无需手工填写地址；
+下载前会确认权重授权提示。YAML 配置随应用提供并单独校验。
 
 ## 归属与许可
 

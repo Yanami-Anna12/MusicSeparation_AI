@@ -10,6 +10,7 @@ import threading
 import time
 import unittest
 from unittest.mock import patch
+import requests
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "scripts"))
 from model_manager import MODELS, ModelCancelled, ModelStore, download_weight
@@ -44,6 +45,9 @@ class FixtureHandler(BaseHTTPRequestHandler):
 
 class ModelManagerTests(unittest.TestCase):
     def setUp(self):
+        validator = patch("model_manager.validate_model_payload")
+        validator.start()
+        self.addCleanup(validator.stop)
         workspace = tempfile.TemporaryDirectory()
         self.addCleanup(workspace.cleanup)
         self.root = Path(workspace.name)
@@ -86,17 +90,23 @@ class ModelManagerTests(unittest.TestCase):
         self.assertFalse(list(folder.glob("*.part")))
         self.assertEqual(reopened.status("six")["status"], "missing")
 
-    def test_release_models_do_not_download(self):
-        with self.assertRaisesRegex(ValueError, "手动导入"):
+    def test_preset_requires_verified_source_and_notice(self):
+        with self.assertRaisesRegex(ValueError, "再分发许可"):
             self.store.download("two")
-        with self.assertRaisesRegex(ValueError, "手动导入"):
+        with self.assertRaisesRegex(ValueError, "科学研究"):
             self.store.download("six")
+        with self.assertRaisesRegex(ValueError, "原始权利来源"):
+            self.store.download("six_sw")
 
     def test_interrupted_http_resumes_and_verifies(self):
         server, model = self.web_fixture("interrupt")
         part = self.root / "fixture.ckpt.download.part"
-        with patch.dict(MODELS, {"two": model}):
-            self.store.download("two")
+        class LocalFixtureSession:
+            def get(self, _url, **kwargs):
+                return requests.get(model.download_url, **kwargs)
+        preset = replace(model, download_url="https://fixture.test/interrupt")
+        with patch.dict(MODELS, {"two": preset}), patch("model_manager.PublicHTTPS", LocalFixtureSession):
+            self.store.download("two", acknowledged=True)
             end = time.monotonic() + 8
             while "two" in self.store.events and time.monotonic() < end:
                 time.sleep(.05)
@@ -130,7 +140,7 @@ class ModelManagerTests(unittest.TestCase):
         server.server_close()
         event = threading.Event()
         with patch.object(event, "wait", return_value=False):
-            with self.assertRaisesRegex(ValueError, "离线"):
+            with self.assertRaisesRegex(ValueError, "连接模型来源失败"):
                 download_weight(model, part, "", event, lambda *_: None)
 
 

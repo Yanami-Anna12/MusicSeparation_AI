@@ -6,11 +6,13 @@
 
 | 精确文件 / 发布者 | 模型代码 | 权重授权与分发 | SHA-256 |
 | --- | --- | --- | --- |
-| `model_bs_roformer_ep_317_sdr_12.9755.ckpt`，ViperX 1297 / epoch 317，639331213 字节，由 UVR 模型库提供 | BS-RoFormer 与项目实际调用的 audio-separator 为 MIT。 | 权重许可、署名条件和公开再分发均 UNKNOWN。发行包排除权重，仅允许用户导入自己有权使用的副本。 | `5b84f37e8d444c8cb30c79d77f613a41c05868ff9c9ac6c7049c00aefae115aa` |
-| `5c90dfd2-34c22ccb.th`，Meta AI Research / Demucs v4 `htdemucs_6s`，54996327 字节 | Demucs 源码 MIT。 | 维护者说明权重仅供科研且不适用源码 MIT。该模型权重的具体许可文本、署名要求及公开再分发授权 UNKNOWN。发行包排除权重，仅允许授权副本导入。 | `34c22ccb381c6f9fdbf324f04e1e2fe21aaaf293f5ded163a162697ff9a02ddd` |
+| `model_bs_roformer_ep_317_sdr_12.9755.ckpt`，ViperX 1297 / epoch 317，639331213 字节，由 UVR 模型库提供 | BS-RoFormer 与项目实际调用的 audio-separator 为 MIT。 | 权重许可、署名条件和公开再分发均 UNKNOWN。发行包排除权重；应用内按固定来源下载前须确认有权使用，再分发仍须另行获得授权。 | `5b84f37e8d444c8cb30c79d77f613a41c05868ff9c9ac6c7049c00aefae115aa` |
+| `5c90dfd2-34c22ccb.th`，Meta AI Research / Demucs v4 `htdemucs_6s`，54996327 字节 | Demucs 源码 MIT。 | 维护者说明权重仅供科研且不适用源码 MIT。该模型权重的具体许可文本、署名要求及公开再分发授权 UNKNOWN。发行包排除权重；应用内下载前须确认用途符合上游条款。 | `34c22ccb381c6f9fdbf324f04e1e2fe21aaaf293f5ded163a162697ff9a02ddd` |
+| `BS-Rofo-SW-Fixed.ckpt` 与 `BS-Rofo-SW-Fixed.yaml`，699412152 / 4852 字节，来自 Blakus 再上传镜像 | BS-RoFormer 架构实现为 MIT。 | 镜像标注 MIT，但原始训练者、授权链和公开再分发权限未确认。发行包排除权重；应用内下载前须确认有权使用，再分发仍须另行获得授权。 | CKPT `24e7d35ee9c64415673d3fd33e06a67cac2c103c5df6267ba1576459c775916e`；YAML `e17a3b4bac1b924bcb521f569dcbf8b0318c23effec026de81eb95351b5fc8af` |
 
 - BS-RoFormer 证据：[UVR 发布资产](https://github.com/TRvlvr/model_repo/releases/download/all_public_uvr_models/model_bs_roformer_ep_317_sdr_12.9755.ckpt)、[架构实现及 LICENSE](https://github.com/lucidrains/BS-RoFormer)、[推理包装器](https://github.com/nomadkaraoke/python-audio-separator)、`models/model_manifest.json`。
 - HTDemucs 证据：[Meta 原始权重资产](https://dl.fbaipublicfiles.com/demucs/hybrid_transformer/5c90dfd2-34c22ccb.th)、[MIT 代码许可证](https://github.com/facebookresearch/demucs/blob/main/LICENSE)、[维护者的权重说明](https://github.com/facebookresearch/demucs/issues/327)、`models/phase02_demucs/download_manifest.json`。
+- SW 6stem 证据：[Blakus 再上传镜像](https://huggingface.co/Blakus/bs_roformer_sw_6stem)、[另一镜像的许可标注](https://huggingface.co/enerjazzer/BS-ROFO-SW-Fixed)、[维护者关于来源的讨论](https://github.com/openmirlab/bs-roformer-infer/issues/3)。镜像的 MIT 标注不能证明原始权利人的授权。
 - 包内配置和模型目录索引用于识别固定模型。配置来源分别为 [audio-separator model-configs](https://github.com/nomadkaraoke/python-audio-separator/releases/tag/model-configs) 和 [UVR model_repo](https://github.com/TRvlvr/model_repo/releases/tag/all_public_uvr_models)。模型权重的再分发权限不能从这些配置或源码的许可推断。
 
 ## 运行时

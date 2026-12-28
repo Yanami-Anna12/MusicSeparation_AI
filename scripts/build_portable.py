@@ -122,7 +122,7 @@ def compile_launcher(destination: Path, *, lightweight: bool = False) -> None:
 
 
 def build_launcher_zip(output):
-    name = "MusicSeparation_AI-v0.1.2-win-x64-launcher"
+    name = "MusicSeparation_AI-v0.1.3-win-x64-launcher"
     output.mkdir(parents=True, exist_ok=True)
     archive = output / (name + ".zip")
     checksum = archive.with_suffix(".zip.sha256")
@@ -140,7 +140,7 @@ def build_launcher_zip(output):
             target.parent.mkdir(parents=True, exist_ok=True)
             shutil.copy2(ROOT / "models" / asset, target)
         for name_source in ("LICENSE", "README.md", "CHANGELOG.md", "requirements.lock.txt",
-                            "docs/THIRD_PARTY_LICENSES.md", "docs/RELEASE_NOTES_V0.1.2.md"):
+                            "docs/THIRD_PARTY_LICENSES.md", "docs/RELEASE_NOTES_V0.1.3.md"):
             target = stage / name_source
             target.parent.mkdir(parents=True, exist_ok=True)
             shutil.copy2(ROOT / name_source, target)
@@ -218,7 +218,7 @@ def main():
     reuse.add_argument("--runtime-source", type=Path, help="Read an existing uninitialized packed runtime")
     parser.add_argument("--release-split", action="store_true", help="Build a weight-free ZIP and required CUDA overlay")
     parser.add_argument("--launcher-only", action="store_true", help="Compile MusicSplit.exe in the project directory")
-    parser.add_argument("--launcher-zip", action="store_true", help="Build the lightweight v0.1.2 Windows launcher ZIP")
+    parser.add_argument("--launcher-zip", action="store_true", help="Build the lightweight v0.1.3 Windows launcher ZIP")
     args = parser.parse_args()
     if args.launcher_only:
         compile_launcher(ROOT / "MusicSplit.exe")

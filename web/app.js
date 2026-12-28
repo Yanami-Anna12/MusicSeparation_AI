@@ -918,6 +918,10 @@ function modelRow(kind) {
   const details = document.createElement("small");
   const source = document.createElement("code");
   const feedback = document.createElement("small");
+  const fileState = document.createElement("small");
+  const blockReason = document.createElement("small");
+  blockReason.className = "task-warning";
+  const fileProgress = document.createElement("small");
   const progress = document.createElement("progress");
   progress.setAttribute("aria-label", "模型传输进度");
   const picker = document.createElement("input");
@@ -940,12 +944,13 @@ function modelRow(kind) {
     return postModel(`${kind}/${action}`, body).catch(error => modelError(error.message));
   };
   const importButton = button("导入权重", () => picker.click());
+  let configImport;
   if (kind === "six_sw") {
     const configPicker = document.createElement("input");
     configPicker.type = "file";
     configPicker.accept = ".yaml,.yml";
     configPicker.hidden = true;
-    button("导入 YAML 配置", () => configPicker.click());
+    configImport = button("导入 YAML 配置", () => configPicker.click());
     configPicker.addEventListener("change", () => {
       const file = configPicker.files[0];
       configPicker.value = "";
@@ -953,8 +958,35 @@ function modelRow(kind) {
     });
     row.append(configPicker);
   }
-  const download = button("下载", () => perform("download"));
-  const cancel = button("取消", () => perform("cancel"));
+  const network = document.createElement("select");
+  network.setAttribute("aria-label", "下载网络方式");
+  for (const [value, text] of [["direct", "直接连接"], ["system", "系统代理"], ["proxy", "自定义 HTTP 代理"]]) {
+    const option = document.createElement("option");
+    option.value = value;
+    option.textContent = text;
+    network.append(option);
+  }
+  const proxyUrl = document.createElement("input");
+  proxyUrl.type = "url";
+  proxyUrl.placeholder = "HTTP 代理地址";
+  proxyUrl.setAttribute("aria-label", "HTTP 代理地址");
+  proxyUrl.hidden = true;
+  network.addEventListener("change", () => { proxyUrl.hidden = network.value !== "proxy"; });
+  const networkOptions = document.createElement("div");
+  networkOptions.className = "model-actions";
+  networkOptions.append(network, proxyUrl);
+  const networkData = () => ({network: network.value, proxy_url: proxyUrl.value});
+  const download = button("下载安装", () => {
+    const model = modelSnapshot.models[kind];
+    const notice = model.download_notice;
+    if (notice && !window.confirm(notice + "\n是否确认并继续？")) return;
+    perform("download", JSON.stringify({...networkData(), acknowledged: Boolean(notice), force: model.status === "ready"}));
+  });
+  const pause = button("暂停", () => perform("pause"));
+  const cancel = button("取消下载", () => {
+    if (window.confirm("取消并删除本次未完成的下载缓存？")) perform("cancel");
+  });
+  const resume = button("继续下载", () => perform("resume", JSON.stringify(networkData())));
   const urlForm = document.createElement("form");
   const weightUrl = document.createElement("input");
   weightUrl.type = "url";
@@ -971,23 +1003,8 @@ function modelRow(kind) {
     urlForm.append(configUrl);
   }
   const install = document.createElement("button");
-  const network = document.createElement("select");
-  network.setAttribute("aria-label", "下载网络方式");
-  for (const [value, text] of [["direct", "直接连接"], ["system", "系统代理"], ["proxy", "自定义 HTTP 代理"]]) {
-    const option = document.createElement("option");
-    option.value = value;
-    option.textContent = text;
-    network.append(option);
-  }
-  const proxyUrl = document.createElement("input");
-  proxyUrl.type = "url";
-  proxyUrl.placeholder = "HTTP 代理地址";
-  proxyUrl.setAttribute("aria-label", "HTTP 代理地址");
-  proxyUrl.hidden = true;
-  network.addEventListener("change", () => { proxyUrl.hidden = network.value !== "proxy"; });
-  urlForm.append(network, proxyUrl);
   install.className = "download-link";
-  install.textContent = "从地址安装 / 继续";
+  install.textContent = "从自定义地址安装";
   urlForm.append(install);
   urlForm.addEventListener("submit", event => {
     event.preventDefault();
@@ -995,6 +1012,10 @@ function modelRow(kind) {
       network: network.value, proxy_url: proxyUrl.value,
       force: modelSnapshot?.models[kind]?.status === "ready"}));
   });
+  const advanced = document.createElement("details");
+  const advancedTitle = document.createElement("summary");
+  advancedTitle.textContent = "高级设置 · 自定义下载地址";
+  advanced.append(advancedTitle, urlForm);
   const remove = button("删除模型", () => {
     if (window.confirm(`确定删除 ${modelSnapshot.models[kind].name} 的本地模型文件？`)) perform("delete");
   });
@@ -1003,9 +1024,12 @@ function modelRow(kind) {
     picker.value = "";
     if (file) perform("import", file);
   });
-  row.append(label, details, source, feedback, progress, actions, urlForm, picker);
+  row.append(label, details, source, blockReason, fileState, networkOptions, feedback, progress, fileProgress,
+    actions, advanced, picker);
   $("model-list").append(row);
-  const controls = {label, details, source, feedback, progress, download, cancel, importButton, install, remove};
+  const controls = {label, details, source, blockReason, fileState, feedback, progress, fileProgress,
+    download, pause, cancel, resume, importButton, configImport, install, remove, network, proxyUrl, advanced,
+    restored: false};
   modelRows.set(kind, controls);
   return controls;
 }
@@ -1023,26 +1047,63 @@ function renderModels(snapshot) {
   for (const [kind, model] of Object.entries(snapshot.models)) {
     const c = modelRow(kind);
     const transfer = model.transfer;
-    const running = transfer.status === "running";
+    const running = ["running", "connecting", "downloading", "validating", "installing"].includes(transfer.status);
     const ready = model.status === "ready";
+    const files = model.files || {};
+    const missingFiles = Object.entries(files).filter(([, state]) => state === "missing").map(([name]) => name);
+    const invalidFiles = Object.entries(files).filter(([, state]) => state === "invalid").map(([name]) => name);
+    const fileNotes = [
+      missingFiles.length ? `缺少 ${missingFiles.join("、")}` : "",
+      invalidFiles.length ? `校验失败 ${invalidFiles.join("、")}` : "",
+    ].filter(Boolean);
+    const total = model.size + (kind === "six_sw" ? model.config_size : 0);
+    const received = Math.min(total, transfer.received || 0);
+    const percent = total ? Math.floor(100 * received / total) : 0;
+    const labels = {running: "正在连接", connecting: "正在连接", downloading: "正在下载", paused: "已暂停",
+      validating: "正在校验", installing: "正在安装", failed: "安装失败", cancelled: "已取消",
+      completed: "已安装", incomplete: "等待 YAML 配置"};
+    const phase = labels[transfer.status] || (ready ? "已安装" : "未安装");
+    if (!c.restored && transfer.status === "paused" && transfer.network) {
+      c.network.value = transfer.network;
+      c.proxyUrl.value = transfer.proxy_url || "";
+      c.proxyUrl.hidden = c.network.value !== "proxy";
+      c.restored = true;
+    }
+    if (first && snapshot.proxy && !c.proxyUrl.value) c.proxyUrl.value = snapshot.proxy;
     installed += Number(ready);
     if (state.info) state.info.models[kind] = ready;
-    c.label.textContent = `${model.name} · ${ready ? "已校验" : model.status === "invalid" ? "文件校验失败" : "未安装"}`;
-    c.details.textContent = `${model.filename} · ${(model.size / 1048576).toFixed(1)} MiB · ${model.license}`;
+    const transferPhase = running || ["paused", "failed", "incomplete"].includes(transfer.status);
+    c.label.textContent = `${model.name} · ${transferPhase ? phase : ready ? "已安装" : model.status === "invalid" ? "文件校验失败" : "未安装"}` +
+      (!ready && !transferPhase && fileNotes.length ? ` · ${fileNotes.join("；")}` : "");
+    const capability = {two: "人声和伴奏双轨", six: "人声、鼓、贝斯、吉他、钢琴及其他", six_sw: "高质量六轨"}[kind] || "音源分离";
+    const filenames = kind === "six_sw" ? `${model.filename} + ${model.config}` : model.filename;
+    c.details.textContent = `${capability} · ${filenames} · ${(model.size / 1048576).toFixed(1)} MiB · ${model.license}`;
     c.source.textContent = model.source;
-    c.feedback.textContent = running ? `${((transfer.received || 0) / 1048576).toFixed(1)} MiB 已传输 · ${((transfer.speed || 0) / 1048576).toFixed(1)} MiB/s · 预计剩余 ${transfer.speed > 0 ? Math.ceil((model.size - (transfer.received || 0)) / transfer.speed) + " 秒" : "计算中"}` :
-      transfer.error || (transfer.status === "cancelled" ? "已取消" : "");
-    c.progress.hidden = !running;
-    c.progress.max = model.size;
-    c.progress.value = transfer.received || 0;
+    c.blockReason.hidden = model.can_download;
+    c.blockReason.textContent = model.can_download ? "" :
+      `默认下载不可用：${model.download_block_reason || "未提供已核实的来源"}。请本地导入或使用高级设置中的自定义 HTTPS 地址。`;
+    c.fileState.textContent = fileNotes.join("；");
+    const eta = transfer.speed > 0 ? Math.ceil((total - received) / transfer.speed) + " 秒" : "计算中";
+    c.feedback.textContent = transfer.error || (running || transfer.status === "paused" ?
+      `${phase} · ${percent}% · ${(received / 1048576).toFixed(1)} / ${(total / 1048576).toFixed(1)} MiB · ${((transfer.speed || 0) / 1048576).toFixed(1)} MiB/s · 预计剩余 ${eta}` : "");
+    c.fileProgress.textContent = [transfer.current_file && `当前文件 ${transfer.current_file}`, transfer.message,
+      ...Object.entries(transfer.files || {}).map(([name, bytes]) => `${name} · ${(bytes / 1048576).toFixed(2)} MiB`)] .filter(Boolean).join(" · ");
+    c.progress.hidden = !(running || transfer.status === "paused" || transfer.status === "failed");
+    c.progress.max = total;
+    c.progress.value = received;
     c.importButton.disabled = running || ready;
-    c.download.hidden = !model.can_download;
-    c.download.disabled = running || ready;
-    c.download.textContent = ["failed", "cancelled"].includes(transfer.status) ? "重试下载" : "下载";
-    c.cancel.hidden = !running;
+    if (c.configImport) c.configImport.disabled = running || ready;
+    c.download.hidden = !model.can_download || (model.resumable && ["paused", "failed"].includes(transfer.status));
+    c.download.disabled = running;
+    c.download.textContent = ready ? "重新下载" : "下载安装";
+    const transferring = ["running", "connecting", "downloading"].includes(transfer.status);
+    c.pause.hidden = !transferring;
+    c.cancel.hidden = !(transferring || (model.resumable && ["paused", "failed"].includes(transfer.status)));
+    c.resume.hidden = running || !model.resumable;
+    c.resume.textContent = transfer.status === "failed" ? "重试下载" : "继续下载";
     c.install.disabled = running;
-    c.install.textContent = ready ? "从地址重新安装" : "从地址安装 / 继续";
-    c.remove.disabled = running || model.status === "missing";
+    c.advanced.hidden = running;
+    c.remove.disabled = running || !Object.values(files).some(state => state !== "missing");
   }
   $("model-overview").textContent = `${installed} / ${Object.keys(snapshot.models).length} 已校验`;
   refreshButton();

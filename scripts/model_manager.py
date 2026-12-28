@@ -8,6 +8,8 @@ import json
 import socket
 import shutil
 import ssl
+import subprocess
+import sys
 import threading
 import time
 from dataclasses import dataclass, replace
@@ -35,23 +37,34 @@ class Model:
     source: str
     license: str
     download_url: str | None = None
+    config_url: str | None = None
+    config_size: int = 0
+    download_notice: str = ""
+    download_block_reason: str = ""
 
 
 MODELS = {
     "two": Model("BS-RoFormer ViperX 1297", "", MODEL_FILENAME, 639331213, MODEL_SHA256,
                  MODEL_CONFIG_FILENAME, MODEL_CONFIG_SHA256,
                  "https://github.com/TRvlvr/model_repo/releases/download/all_public_uvr_models/" + MODEL_FILENAME,
-                 "UNKNOWN — 仅导入有权使用的本地权重"),
+                 "权重未声明许可；下载前请确认有权在本地使用",
+                 download_url="https://github.com/TRvlvr/model_repo/releases/download/all_public_uvr_models/" + MODEL_FILENAME,
+                 download_notice="BS-RoFormer ViperX 1297 权重未附明确的再分发许可。继续下载仅表示你已确认有权在本地使用该模型，并自行遵守原发布者条款。"),
     "six": Model("HTDemucs 6s", "phase02_demucs", "5c90dfd2-34c22ccb.th", 54996327,
                  "34c22ccb381c6f9fdbf324f04e1e2fe21aaaf293f5ded163a162697ff9a02ddd", "htdemucs_6s.yaml",
                  "207405151270af8fd81c2373c25d27950916682ac91dca7884a11ce13dad6f58",
                  "https://dl.fbaipublicfiles.com/demucs/hybrid_transformer/5c90dfd2-34c22ccb.th",
-                 "上游说明仅供科研，公开再分发授权 UNKNOWN"),
+                 "上游说明仅供科研，公开再分发授权 UNKNOWN",
+                 download_url="https://dl.fbaipublicfiles.com/demucs/hybrid_transformer/5c90dfd2-34c22ccb.th",
+                 download_notice="Demucs 权重仅供科学研究使用。请确认你的用途符合上游条款。"),
     "six_sw": Model("BS-RoFormer SW 6stem", "bs_roformer_sw", "BS-Rofo-SW-Fixed.ckpt", 699412152,
                     "24e7d35ee9c64415673d3fd33e06a67cac2c103c5df6267ba1576459c775916e",
                     "BS-Rofo-SW-Fixed.yaml", "e17a3b4bac1b924bcb521f569dcbf8b0318c23effec026de81eb95351b5fc8af",
-                    "本地实验权重 · Hugging Face Blakus/dd755f5f5eaa1b01deb970fb296a55f6fec458a6",
-                    "权重授权未确认，请自行取得有合法使用权限的文件"),
+                    "https://huggingface.co/Blakus/bs_roformer_sw_6stem（再上传镜像）",
+                    "再上传镜像标注 MIT；原始权重授权未确认", config_size=4852,
+                    download_url="https://huggingface.co/Blakus/bs_roformer_sw_6stem/resolve/main/BS-Rofo-SW-Fixed.ckpt",
+                    config_url="https://huggingface.co/Blakus/bs_roformer_sw_6stem/resolve/main/BS-Rofo-SW-Fixed.yaml",
+                    download_notice="BS-RoFormer SW 6stem 来自标注 MIT 的再上传镜像，原始权利来源尚未确认。继续下载仅表示你已确认有权在本地使用该模型，并自行遵守原发布者条款。"),
 }
 
 
@@ -148,7 +161,20 @@ def verify_file(path, model):
             raise ValueError("模型 SHA-256 不匹配。")
 
 
-def download_weight(model, part, proxy, cancel, progress, session=requests):
+def validate_model_payload(kind, path):
+    """Isolate checkpoint inspection from the HTTP server process."""
+    checker = Path(__file__).with_name("check_model_assets.py")
+    try:
+        result = subprocess.run([sys.executable, "-E", "-B", str(checker), kind, str(path)],
+                                capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=180,
+                                creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
+    except (OSError, subprocess.SubprocessError) as exc:
+        raise ValueError(f"模型结构校验无法完成（{type(exc).__name__}）。") from None
+    if result.returncode:
+        raise ValueError("模型结构或安全加载校验失败，请检查运行环境和模型文件。")
+
+
+def download_weight(model, part, proxy, cancel, progress, session=requests, notice=lambda *_: None):
     """Resume a pinned transfer and verify it before the caller publishes it."""
     if not model.download_url:
         raise ValueError("此模型仅支持手动导入。")
@@ -161,24 +187,33 @@ def download_weight(model, part, proxy, cancel, progress, session=requests):
             part.unlink()
             offset = 0
         if offset == model.size:
+            progress(offset, 0, attempt)
             break
         headers = {"Accept-Encoding": "identity"}
         if offset:
             headers["Range"] = f"bytes={offset}-"
-        started = time.monotonic()
+        last_sample = time.monotonic()
+        sample_bytes = offset
+        speed = 0
         received = offset
+        notice("connecting", "正在连接下载来源。")
         progress(received, 0, attempt)
         try:
             with session.get(model.download_url, headers=headers, proxies=proxies,
                              stream=True, timeout=(6, 6)) as response:
                 response.raise_for_status()
+                restarted = False
                 if response.status_code == 200:
+                    if offset:
+                        restarted = True
                     received = offset = 0
+                    sample_bytes = 0
                 elif response.status_code != 206 or not offset or response.headers.get("Content-Range") != (
                     f"bytes {offset}-{model.size - 1}/{model.size}"
                 ):
                     raise ValueError("服务器返回了不符合要求的续传区间。")
                 with part.open("ab" if offset else "wb") as stream:
+                    notice("downloading", "服务器不支持续传，正在从头下载。" if restarted else "正在下载。")
                     for chunk in response.iter_content(256 * 1024):
                         if cancel.is_set():
                             raise ModelCancelled
@@ -186,18 +221,24 @@ def download_weight(model, part, proxy, cancel, progress, session=requests):
                             raise ValueError("服务器返回的数据超出模型大小。")
                         stream.write(chunk)
                         received += len(chunk)
-                        progress(received, (received - offset) / max(.01, time.monotonic() - started), attempt)
+                        now = time.monotonic()
+                        if now - last_sample >= .25:
+                            speed = (received - sample_bytes) / (now - last_sample)
+                            last_sample, sample_bytes = now, received
+                        progress(received, speed, attempt)
             if received == model.size:
                 break
-        except (requests.RequestException, OSError):
+        except (requests.RequestException, OSError) as exc:
             if attempt == 3:
-                raise ValueError("连接模型来源失败。请检查网络、代理或离线状态，稍后重试。") from None
+                raise ValueError(f"连接模型来源失败（{type(exc).__name__}）。请检查网络或代理后重试。") from None
+            notice("connecting", f"连接中断，正在重试（{attempt}/3）。")
         if attempt < 3 and cancel.wait(attempt):
             raise ModelCancelled
     if cancel.is_set():
         raise ModelCancelled
     if not part.exists() or part.stat().st_size != model.size:
         raise ValueError("下载未完成，已保留部分数据供重试。")
+    notice("validating", "正在校验 SHA-256。")
     try:
         verify_file(part, model)
     except ValueError:
@@ -215,6 +256,7 @@ class ModelStore:
         self.lock = threading.RLock()
         self.transfers = {}
         self.events = {}
+        self.stop_reasons = {}
         self.cache = {}
         try:
             settings = json.loads(self.settings.read_text(encoding="utf-8"))
@@ -260,44 +302,120 @@ class ModelStore:
                 source = origin / name
                 if source.is_file():
                     shutil.copyfile(source, folder / name)
+        config = folder / model.config
+        if not config.is_file() or hashlib.sha256(config.read_bytes()).hexdigest() != model.config_sha256:
+            raise ValueError("随附模型配置缺失或校验失败，请检查应用文件。")
+        if not (folder / "download_checks.json").is_file():
+            raise ValueError("随附模型清单缺失，请检查应用文件。")
 
     def status(self, kind):
         with self.lock:
             model = MODELS[kind]
             folder = self.model_dir(kind)
             weight = folder / model.filename
+            files = {}
+            weight_status = "missing"
             try:
                 stat = weight.stat()
                 fingerprint = (weight, stat.st_size, stat.st_mtime_ns, stat.st_ctime_ns)
                 cached = self.cache.get(kind)
                 if cached is not None and cached[0] == fingerprint:
-                    phase = cached[1]
+                    weight_status = cached[1]
                 else:
                     try:
                         verify_file(weight, model)
-                        phase = "ready"
+                        weight_status = "ready"
                     except (OSError, ValueError):
-                        phase = "invalid"
-                    self.cache[kind] = (fingerprint, phase)
+                        weight_status = "invalid"
+                    self.cache[kind] = (fingerprint, weight_status)
+            except FileNotFoundError:
+                weight_status = "missing"
+            except (OSError, ValueError):
+                weight_status = "invalid"
+            files[model.filename] = weight_status
+            try:
                 if kind == "six_sw":
                     config = folder / model.config
-                    if phase == "ready" and (not config.is_file() or
-                            hashlib.sha256(config.read_bytes()).hexdigest() != model.config_sha256):
+                    if not config.is_file():
+                        config_status = "missing"
+                    else:
+                        try:
+                            config_status = ("ready" if hashlib.sha256(config.read_bytes()).hexdigest()
+                                             == model.config_sha256 else "invalid")
+                        except OSError:
+                            config_status = "invalid"
+                    files[model.config] = config_status
+                    if "invalid" in files.values():
                         phase = "invalid"
-                elif phase == "ready" and not all((folder / name).is_file()
-                                                for name in (model.config, "download_checks.json")):
-                    self._prepare_config(kind)
-                    if not all((folder / name).is_file() for name in (model.config, "download_checks.json")):
+                    elif "missing" in files.values():
+                        phase = "missing"
+                    else:
+                        phase = "ready"
+                else:
+                    phase = weight_status
+                    if phase == "ready" and not all((folder / name).is_file()
+                                                    for name in (model.config, "download_checks.json")):
+                        self._prepare_config(kind)
+                        if not all((folder / name).is_file() for name in (model.config, "download_checks.json")):
+                            phase = "invalid"
+                    if phase == "ready" and hashlib.sha256((folder / model.config).read_bytes()).hexdigest() != model.config_sha256:
                         phase = "invalid"
-                if kind != "six_sw" and phase == "ready" and hashlib.sha256((folder / model.config).read_bytes()).hexdigest() != model.config_sha256:
-                    phase = "invalid"
-            except FileNotFoundError:
-                phase = "missing"
-            except OSError:
+            except (OSError, ValueError):
                 phase = "invalid"
+            transfer = dict(self.transfers.get(kind, {}))
+            journal = self._journal(kind)
+            resumable = journal.is_file()
+            if not transfer and journal.is_file():
+                partials = {}
+                for name in (model.filename, model.config) if kind == "six_sw" else (model.filename,):
+                    partial = folder / (name + ".download.part")
+                    if partial.is_file():
+                        partials[name] = partial.stat().st_size
+                try:
+                    saved = json.loads(journal.read_text(encoding="utf-8"))
+                    if not isinstance(saved, dict) or not isinstance(saved.get("weight_url"), str):
+                        raise ValueError
+                    transfer = {"status": "paused", "message": "发现未完成的下载，可继续下载。",
+                                "files": partials, "received": sum(partials.values()),
+                                "network": saved.get("network", "direct"), "proxy_url": saved.get("proxy_url", "")}
+                except (OSError, ValueError, AttributeError):
+                    resumable = False
+                    transfer = {"status": "failed", "error": "下载记录损坏，请重新开始安装。"}
+            default_download = bool(model.download_url and (kind != "six_sw" or model.config_url))
             return {"name": model.name, "filename": model.filename, "size": model.size, "status": phase,
-                    "source": model.source, "license": model.license, "can_download": bool(model.download_url),
-                    "transfer": dict(self.transfers.get(kind, {}))}
+                    "source": model.source, "license": model.license, "can_download": default_download,
+                    "download_block_reason": "" if default_download else (
+                        model.download_block_reason or "未提供已核实的默认下载来源"),
+                    "download_notice": model.download_notice, "config": model.config,
+                    "config_size": model.config_size, "files": files, "resumable": resumable,
+                    "transfer": transfer}
+
+    def _journal(self, kind):
+        return self.model_dir(kind) / (MODELS[kind].filename + ".transfer.json")
+
+    def _save_journal(self, kind, data):
+        path = self._journal(kind)
+        temporary = path.with_suffix(".tmp")
+        temporary.write_text(json.dumps(data, ensure_ascii=False), encoding="utf-8")
+        temporary.replace(path)
+
+    def _notice(self, kind, status, message=""):
+        with self.lock:
+            self.transfers[kind].update(status=status, message=message)
+
+    def _file_progress(self, kind, filename, received, speed, attempt):
+        with self.lock:
+            transfer = self.transfers[kind]
+            transfer.update(current_file=filename, speed=speed, attempt=attempt)
+            transfer.setdefault("files", {})[filename] = received
+            transfer["received"] = sum(transfer["files"].values())
+
+    def _discard_download(self, kind):
+        model = MODELS[kind]
+        folder = self.model_dir(kind)
+        for name in (model.filename, model.config):
+            (folder / (name + ".download.part")).unlink(missing_ok=True)
+        self._journal(kind).unlink(missing_ok=True)
 
     def snapshot(self):
         with self.lock:
@@ -320,39 +438,102 @@ class ModelStore:
             self.transfers[kind].update(received=received, speed=speed, attempt=attempt)
 
     def _finish(self, kind, part, event, work):
+        importing = part.name.endswith(".import.part")
         try:
             work()
+            self._notice(kind, "validating", "正在检查模型结构。")
+            folder = self.model_dir(kind)
+            candidate = part if part.exists() else folder / MODELS[kind].filename
+            validate_model_payload(kind, candidate)
             with self.lock:
                 if event.is_set():
                     raise ModelCancelled
+                config_part = None
+                config_ready = True
+                if kind == "six_sw":
+                    model = MODELS[kind]
+                    config_model = replace(model, filename=model.config, size=model.config_size or 4852,
+                                           sha256=model.config_sha256)
+                    config_part = folder / (model.config + ".download.part")
+                    final_config = folder / model.config
+                    config_ready = False
+                    if config_part.exists():
+                        try:
+                            verify_file(config_part, config_model)
+                            config_ready = True
+                        except (OSError, ValueError):
+                            config_part.unlink(missing_ok=True)
+                    if not config_ready and final_config.is_file():
+                        try:
+                            verify_file(final_config, config_model)
+                            config_ready = True
+                        except (OSError, ValueError):
+                            pass
+                    if not config_ready and not importing:
+                        raise ValueError("缺少有效的 YAML 配置，无法完成安装。")
+                self._notice(kind, "installing", "正在安装已校验文件。")
+                if kind == "six_sw" and config_ready and config_part is not None and config_part.exists():
+                    config_part.replace(folder / MODELS[kind].config)
                 if part.exists():
-                    part.replace(self.model_dir(kind) / MODELS[kind].filename)
+                    part.replace(folder / MODELS[kind].filename)
                 else:
-                    verify_file(self.model_dir(kind) / MODELS[kind].filename, MODELS[kind])
-                self.cache.pop(kind, None)
-                self.transfers[kind]["status"] = "completed"
+                    verify_file(folder / MODELS[kind].filename, MODELS[kind])
+                installed = folder / MODELS[kind].filename
+                stat = installed.stat()
+                self.cache[kind] = ((installed, stat.st_size, stat.st_mtime_ns, stat.st_ctime_ns), "ready")
+                if kind == "six_sw" and not config_ready:
+                    self.transfers[kind].update(
+                        status="incomplete",
+                        message="权重已校验并保存，请继续导入兼容的 YAML 配置。")
+                else:
+                    self.transfers[kind].update(status="completed", message="安装完成。")
+                    self._journal(kind).unlink(missing_ok=True)
         except ModelCancelled:
             with self.lock:
-                self.transfers[kind]["status"] = "cancelled"
+                reason = self.stop_reasons.pop(kind, "paused")
+                self.transfers[kind]["status"] = reason
+                if reason == "cancelled":
+                    self._discard_download(kind)
         except (OSError, ValueError) as exc:
             with self.lock:
                 self.transfers[kind].update(status="failed", error=str(exc))
+                if importing:
+                    part.unlink(missing_ok=True)
         finally:
             with self.lock:
                 self.events.pop(kind, None)
 
-    def download(self, kind):
+    def download(self, kind, network="direct", proxy_url="", acknowledged=False, force=False):
         model = MODELS[kind]
-        if not model.download_url:
-            raise ValueError("当前权重授权尚未确认，请手动导入有权使用的文件。")
-        event = self._begin(kind)
-        if event is not None:
-            part = self.model_dir(kind) / (model.filename + ".download.part")
-            work = lambda: download_weight(model, part, self.proxy, event,
-                                           lambda *args: self._progress(kind, *args))
-            threading.Thread(target=self._finish, args=(kind, part, event, work), daemon=True).start()
+        if not model.download_url or (kind == "six_sw" and not model.config_url):
+            reason = model.download_block_reason or "未提供已核实的默认来源"
+            raise ValueError(f"默认下载未启用：{reason}。请手动导入有权使用的文件，或使用自定义 HTTPS 地址。")
+        if model.download_notice and not acknowledged:
+            raise ValueError(model.download_notice)
+        self.download_custom(kind, model.download_url, model.config_url, force=force, network=network,
+                             proxy_url=proxy_url, preset=True, acknowledged=acknowledged)
 
-    def download_custom(self, kind, weight_url, config_url=None, force=False, network="direct", proxy_url=""):
+    def resume(self, kind, network=None, proxy_url=None):
+        path = self._journal(kind)
+        if not path.is_file():
+            raise ValueError("没有可继续的下载任务。")
+        try:
+            data = json.loads(path.read_text(encoding="utf-8"))
+            if not isinstance(data, dict) or not isinstance(data.get("weight_url"), str):
+                raise ValueError
+        except (OSError, ValueError):
+            raise ValueError("下载记录损坏，请重新开始安装。") from None
+        self.download_custom(kind, data["weight_url"], data.get("config_url"),
+                             network=network or data.get("network", "direct"),
+                             proxy_url=proxy_url if proxy_url is not None else data.get("proxy_url", ""), preset=data.get("preset", False),
+                             acknowledged=data.get("acknowledged", False))
+
+    def download_custom(self, kind, weight_url, config_url=None, force=False, network="direct", proxy_url="",
+                        preset=False, acknowledged=False):
+        model = MODELS[kind]
+        if preset and (not model.download_url or weight_url != model.download_url or config_url != model.config_url
+                       or (model.download_notice and not acknowledged)):
+            raise ValueError("默认下载来源或使用条件未确认。")
         if not isinstance(network, str) or not isinstance(proxy_url, str):
             raise ValueError("网络设置无效。")
         if network == "system":
@@ -377,19 +558,41 @@ class ModelStore:
         event = self._begin(kind, force=force)
         if event is None:
             return
-        model = MODELS[kind]
         folder = self.model_dir(kind)
         part = folder / (model.filename + ".download.part")
         config_part = folder / (model.config + ".download.part")
+        try:
+            self._save_journal(kind, {"weight_url": weight_url, "config_url": config_url,
+                                      "preset": preset, "acknowledged": acknowledged,
+                                      "network": network, "proxy_url": proxy_url})
+        except OSError:
+            with self.lock:
+                self.events.pop(kind, None)
+                self.transfers.pop(kind, None)
+            raise
 
         def work():
             if part.is_symlink() or config_part.is_symlink():
                 raise ValueError("下载缓存不能是符号链接。")
             session = PublicHTTPS()
             if kind == "six_sw":
-                config = replace(model, filename=model.config, size=4852,
+                config = replace(model, filename=model.config, size=model.config_size or 4852,
                                  sha256=model.config_sha256, download_url=config_url)
-                download_weight(config, config_part, proxy_url, event, lambda *_: None, session=session)
+                final_config = folder / model.config
+                reuse_config = False
+                if not force and final_config.is_file():
+                    try:
+                        verify_file(final_config, config)
+                        reuse_config = True
+                    except (OSError, ValueError):
+                        pass
+                if reuse_config:
+                    config_part.unlink(missing_ok=True)
+                    self._file_progress(kind, model.config, config.size, 0, 1)
+                else:
+                    download_weight(config, config_part, proxy_url, event,
+                                    lambda *args: self._file_progress(kind, model.config, *args), session=session,
+                                    notice=lambda *args: self._notice(kind, *args))
             existing = folder / model.filename
             reuse = False
             if not force and not part.exists() and existing.is_file():
@@ -401,12 +604,10 @@ class ModelStore:
             if not reuse:
                 requested = replace(model, download_url=weight_url)
                 download_weight(requested, part, proxy_url, event,
-                                lambda *args: self._progress(kind, *args), session=session)
-            with self.lock:
-                if event.is_set():
-                    raise ModelCancelled
-                if kind == "six_sw":
-                    config_part.replace(folder / model.config)
+                                lambda *args: self._file_progress(kind, model.filename, *args), session=session,
+                                notice=lambda *args: self._notice(kind, *args))
+            else:
+                self._file_progress(kind, model.filename, model.size, 0, 1)
 
         threading.Thread(target=self._finish, args=(kind, part, event, work), daemon=True).start()
 
@@ -422,10 +623,14 @@ class ModelStore:
             self.cache.pop(kind, None)
             self.transfers.pop(kind, None)
 
-    def cancel(self, kind):
+    def cancel(self, kind, pause=False):
         with self.lock:
             if kind in self.events:
+                self.stop_reasons[kind] = "paused" if pause else "cancelled"
                 self.events[kind].set()
+            elif not pause and self._journal(kind).is_file():
+                self._discard_download(kind)
+                self.transfers[kind] = {"status": "cancelled"}
 
     def import_weight(self, kind, stream, size):
         model = MODELS[kind]
@@ -477,3 +682,5 @@ class ModelStore:
             temporary = folder / (model.config + ".import.part")
             temporary.write_bytes(data)
             temporary.replace(folder / model.config)
+            if self.transfers.get("six_sw", {}).get("status") == "incomplete":
+                self.transfers["six_sw"].update(status="completed", message="安装完成。")

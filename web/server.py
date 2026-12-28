@@ -594,27 +594,30 @@ class Handler(BaseHTTPRequestHandler):
                     models.import_weight(kind, self.rfile, int(self.headers.get("Content-Length", "0")))
                 elif action == "import-config" and kind == "six_sw":
                     models.import_sw_config(self.rfile, int(self.headers.get("Content-Length", "0")))
-                elif action == "download":
-                    models.download(kind)
-                elif action == "download-url":
+                elif action in {"download", "download-url", "resume"}:
                     length = int(self.headers.get("Content-Length", "0"))
-                    if not 0 < length <= 16384:
+                    if not 0 <= length <= 16384:
                         raise ValueError("下载地址大小无效。")
-                    data = json.loads(self.rfile.read(length))
-                    if not isinstance(data, dict) or not isinstance(data.get("force", False), bool):
+                    data = json.loads(self.rfile.read(length)) if length else {}
+                    if not isinstance(data, dict) or not isinstance(data.get("force", False), bool) or not isinstance(data.get("acknowledged", False), bool):
                         raise ValueError("下载参数无效。")
                     with models.lock, self.server.store.lock:
                         if any(job["status"] in ACTIVE for job in self.server.store.list()):
                             raise ValueError("请等待分离任务完成。")
-                        models.download_custom(kind, data.get("weight_url"), data.get("config_url"), data.get("force", False),
-                                               data.get("network", "direct"), data.get("proxy_url", ""))
+                        if action == "download":
+                            models.download(kind, data.get("network", "direct"), data.get("proxy_url", ""), data.get("acknowledged", False), data.get("force", False))
+                        elif action == "resume":
+                            models.resume(kind, data.get("network"), data.get("proxy_url"))
+                        else:
+                            models.download_custom(kind, data.get("weight_url"), data.get("config_url"), data.get("force", False),
+                                                   data.get("network", "direct"), data.get("proxy_url", ""))
                 elif action == "delete":
                     with models.lock, self.server.store.lock:
                         if any(job["status"] in ACTIVE for job in self.server.store.list()):
                             raise ValueError("请等待分离任务完成。")
                         models.delete(kind)
-                elif action == "cancel":
-                    models.cancel(kind)
+                elif action in {"cancel", "pause"}:
+                    models.cancel(kind, pause=action == "pause")
                 else:
                     return self.error("模型操作不存在。", HTTPStatus.NOT_FOUND)
             else:

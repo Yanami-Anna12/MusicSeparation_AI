@@ -46,12 +46,20 @@ internal sealed class Launcher : Form
     private readonly bool cpu;
     private readonly string profileKey;
     private readonly Label status = new Label();
+    private readonly Panel startupPanel = new Panel();
+    private readonly ProgressBar startupProgress = new ProgressBar();
+    private readonly Label startupDetail = new Label();
+    private readonly Button startupRetry = new Button();
     private readonly object logLock = new object();
+    private readonly object startupLogLock = new object();
+    private readonly Stopwatch startupClock = Stopwatch.StartNew();
+    private string lastStartupStage;
+    private long lastStartupLog;
     private WebView2 workspace;
     private Process backend;
     private ProcessJob processJob;
     private string url;
-    private bool closing;
+    private volatile bool closing;
 
     public Launcher(string root, bool cpu, string profileKey)
     {
@@ -67,13 +75,42 @@ internal sealed class Launcher : Form
         BackColor = Color.FromArgb(16, 18, 24);
         Font = new Font("Microsoft YaHei UI", 9F);
 
+        startupPanel.Dock = DockStyle.Fill;
+        TableLayoutPanel layout = new TableLayoutPanel { Dock = DockStyle.Fill, ColumnCount = 3, RowCount = 5 };
+        layout.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 20));
+        layout.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 60));
+        layout.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 20));
+        layout.RowStyles.Add(new RowStyle(SizeType.Percent, 35));
+        layout.RowStyles.Add(new RowStyle(SizeType.Absolute, 60));
+        layout.RowStyles.Add(new RowStyle(SizeType.Absolute, 28));
+        layout.RowStyles.Add(new RowStyle(SizeType.Absolute, 70));
+        layout.RowStyles.Add(new RowStyle(SizeType.Percent, 65));
         status.Dock = DockStyle.Fill;
         status.TextAlign = ContentAlignment.MiddleCenter;
         status.ForeColor = Color.FromArgb(234, 237, 245);
         status.BackColor = BackColor;
         status.Font = new Font(Font.FontFamily, 13F);
         status.Text = "正在启动 MusicSplit……";
-        Controls.Add(status);
+        startupProgress.Dock = DockStyle.Fill;
+        startupProgress.Style = ProgressBarStyle.Marquee;
+        startupProgress.MarqueeAnimationSpeed = 30;
+        startupDetail.Dock = DockStyle.Fill;
+        startupDetail.TextAlign = ContentAlignment.TopCenter;
+        startupDetail.ForeColor = Color.FromArgb(167, 174, 206);
+        startupRetry.Text = "重试";
+        startupRetry.Visible = false;
+        startupRetry.Anchor = AnchorStyles.Top;
+        startupRetry.Click += async delegate
+        {
+            startupRetry.Visible = false;
+            await StartApplication();
+        };
+        layout.Controls.Add(status, 1, 1);
+        layout.Controls.Add(startupProgress, 1, 2);
+        layout.Controls.Add(startupDetail, 1, 3);
+        layout.Controls.Add(startupRetry, 1, 4);
+        startupPanel.Controls.Add(layout);
+        Controls.Add(startupPanel);
         Shown += async delegate { await StartApplication(); };
     }
 
@@ -82,7 +119,7 @@ internal sealed class Launcher : Form
         try
         {
             Directory.CreateDirectory(Path.Combine(root, "logs"));
-            File.WriteAllText(LogPath, "MusicSplit startup " + DateTime.Now.ToString("s") + Environment.NewLine, Encoding.UTF8);
+            File.AppendAllText(LogPath, "MusicSplit startup " + DateTime.Now.ToString("s") + Environment.NewLine, Encoding.UTF8);
             string overlay = Path.Combine(root, "runtime-overlay.txt");
             if (File.Exists(overlay))
                 foreach (string file in File.ReadAllLines(overlay))
@@ -90,7 +127,7 @@ internal sealed class Launcher : Form
                         throw new FileNotFoundException("便携包不完整。请将主 ZIP 和 runtime-cuda ZIP 解压到同一位置，然后重新启动。");
             await EnsureWebViewRuntime();
             if (closing) return;
-            status.Text = "正在检查分轨运行环境……";
+            SetStartup("环境检测", "正在检查已有分轨运行环境。", null);
             string python = await ResolvePython();
             if (closing) return;
 
@@ -98,7 +135,7 @@ internal sealed class Launcher : Form
                 "MusicSplit", "WebView2", profileKey);
             workspace = new WebView2 { Dock = DockStyle.Fill, DefaultBackgroundColor = BackColor };
             Controls.Add(workspace);
-            status.BringToFront();
+            startupPanel.BringToFront();
             CoreWebView2Environment environment = await CoreWebView2Environment.CreateAsync(null, profile);
             if (closing) return;
             await workspace.EnsureCoreWebView2Async(environment);
@@ -119,13 +156,13 @@ internal sealed class Launcher : Form
                 if (closing) return;
                 if (args.IsSuccess)
                 {
-                    status.Visible = false;
+                    startupPanel.Visible = false;
                     WriteLog("Embedded workspace loaded.");
                 }
                 else Fail("工作台加载失败，请关闭应用后重试。" + args.WebErrorStatus);
             };
             core.ProcessFailed += delegate { if (!closing) Fail("应用界面进程已停止，请关闭应用后重试。"); };
-            status.Text = "正在启动本地分轨服务……";
+            SetStartup("初始化完成", "正在启动本地分轨服务。", 100);
             StartBackend(python);
         }
         catch (Exception error)
@@ -156,7 +193,7 @@ internal sealed class Launcher : Form
         if (MessageBox.Show("此电脑尚未安装 WebView2 界面运行组件。是否使用随应用提供的离线安装包安装？",
             "MusicSplit", MessageBoxButtons.YesNo, MessageBoxIcon.Information) != DialogResult.Yes)
             throw new InvalidOperationException("需要安装 WebView2 才能显示应用界面。");
-        status.Text = "正在安装界面运行组件……";
+        SetStartup("依赖安装", "正在安装 WebView2 界面运行组件。", null);
         int exitCode = await Task.Run(delegate
         {
             using (Process setup = Process.Start(new ProcessStartInfo(installer, "/silent /install") { UseShellExecute = true }))
@@ -241,7 +278,7 @@ internal sealed class Launcher : Form
             if (choice == DialogResult.Cancel) throw new InvalidOperationException("尚未初始化运行环境。重新打开应用可以安装。");
             bool useCuda = choice == DialogResult.Yes;
             string selected = ManagedPython(managed, useCuda ? "cuda" : "cpu");
-            status.Text = "正在初始化运行环境。请保持联网，详细进度见 logs\\launcher.log。";
+            SetStartup("环境检测", "正在检查安装位置和磁盘空间。", null);
             try
             {
                 CheckInstallTarget(selected, useCuda);
@@ -280,18 +317,87 @@ internal sealed class Launcher : Form
     private bool RuntimeReady(string python, bool cudaBuild)
     {
         if (String.IsNullOrWhiteSpace(python) || !Path.IsPathRooted(python) || !File.Exists(python)) return false;
+        SetStartup("环境校验", "正在检查 Python、PyTorch 和分轨依赖。", null);
         string probe = Path.Combine(root, "scripts", "check_managed_runtime.py");
         string legacy = File.Exists(Path.Combine(Path.GetDirectoryName(python), "Scripts", "conda-unpack-script.py")) ? " --legacy-portable" : "";
         try { return RunSetup(PythonInfo(python, "-I -B \"" + probe + "\"" + (cudaBuild ? " --cuda" : "") + legacy, !cudaBuild), 90, null) == 0; }
         catch (Exception error) { WriteLog(error.Message); return false; }
     }
 
-    private int RunSetup(ProcessStartInfo info, int seconds, ProcessJob group)
+    private void SetStartup(string stage, string detail, int? percent)
+    {
+        lock (startupLogLock)
+        {
+            long now = startupClock.ElapsedMilliseconds;
+            if (stage != lastStartupStage || now - lastStartupLog >= 5000)
+            {
+                WriteLog("[初始化] " + stage + " · " + detail.Replace("\r\n", " ") + (percent.HasValue ? " · " + percent + "%" : ""));
+                lastStartupStage = stage;
+                lastStartupLog = now;
+            }
+        }
+        Action update = delegate
+        {
+            if (closing || IsDisposed) return;
+            status.Text = stage;
+            startupDetail.Text = detail;
+            if (percent.HasValue)
+            {
+                startupProgress.Style = ProgressBarStyle.Continuous;
+                startupProgress.Value = Math.Max(0, Math.Min(100, percent.Value));
+            }
+            else startupProgress.Style = ProgressBarStyle.Marquee;
+        };
+        if (InvokeRequired) OnUi(update); else update();
+    }
+
+    private static string TransferDetail(long received, long total, double speed)
+    {
+        string size = (received / 1048576.0).ToString("F1") + " MiB";
+        if (total > 0) size += " / " + (total / 1048576.0).ToString("F1") + " MiB";
+        string eta = total > 0 && speed > 0 ? TimeSpan.FromSeconds(Math.Min(86400, Math.Max(0, total - received) / speed)).ToString(@"hh\:mm\:ss") : "未知";
+        return size + " · " + (speed / 1048576.0).ToString("F1") + " MiB/s · 预计剩余 " + eta;
+    }
+
+    private int RunSetup(ProcessStartInfo info, int seconds, ProcessJob group, string stage = null)
     {
         using (Process process = new Process { StartInfo = info })
         {
-            process.OutputDataReceived += delegate(object sender, DataReceivedEventArgs args) { WriteLog(args.Data); };
-            process.ErrorDataReceived += delegate(object sender, DataReceivedEventArgs args) { WriteLog(args.Data); };
+            Stopwatch clock = Stopwatch.StartNew();
+            long previous = 0;
+            double previousTime = 0;
+            string currentFile = "依赖文件";
+            object progressLock = new object();
+            Action<string> output = delegate(string line)
+            {
+                WriteLog(line);
+                if (stage == null || line == null) return;
+                lock (progressLock)
+                {
+                    if (line.StartsWith("Downloading ") || line.StartsWith("Using cached "))
+                        currentFile = line.Split(' ')[1];
+                    Match progress = Regex.Match(line, @"^Progress (\d+) of (\d+)$");
+                    long received, total;
+                    if (progress.Success && Int64.TryParse(progress.Groups[1].Value, out received) &&
+                        Int64.TryParse(progress.Groups[2].Value, out total))
+                    {
+                        double now = clock.Elapsed.TotalSeconds;
+                        double speed = received >= previous && now > previousTime ? (received - previous) / (now - previousTime) : 0;
+                        previous = received; previousTime = now;
+                        SetStartup("依赖下载", stage + " · " + currentFile + "\r\n" + TransferDetail(received, total, speed),
+                            total > 0 ? (int?)(100.0 * received / total) : null);
+                    }
+                    else if (line.StartsWith("Installing collected packages"))
+                        SetStartup("依赖安装", stage + " · 正在安装已下载的依赖。", null);
+                    else if (line.StartsWith("Downloading ") || line.StartsWith("Using cached "))
+                    {
+                        previous = 0; previousTime = clock.Elapsed.TotalSeconds;
+                        SetStartup("依赖下载", stage + " · " + currentFile, null);
+                    }
+                }
+            };
+            process.OutputDataReceived += delegate(object sender, DataReceivedEventArgs args) { output(args.Data); };
+            process.ErrorDataReceived += delegate(object sender, DataReceivedEventArgs args) { output(args.Data); };
             process.Start();
             try
             {
@@ -304,6 +410,43 @@ internal sealed class Launcher : Form
             }
             finally { if (!process.HasExited) process.Kill(); }
         }
+    }
+
+    private void DownloadPython(string url, string archive)
+    {
+        ServicePointManager.SecurityProtocol |= SecurityProtocolType.Tls12;
+        HttpWebRequest request = (HttpWebRequest)WebRequest.Create(url);
+        request.UserAgent = "MusicSplit-Launcher";
+        request.Timeout = 60000;
+        request.ReadWriteTimeout = 60000;
+        SetStartup("文件下载", "正在连接 Python 发布源。", null);
+        using (HttpWebResponse response = (HttpWebResponse)request.GetResponse())
+        {
+            if (response.ResponseUri.Scheme != "https") throw new IOException("Python 下载重定向不是 HTTPS。");
+            long total = response.ContentLength, received = 0;
+            Stopwatch clock = Stopwatch.StartNew();
+            long lastUpdate = -500;
+            using (Stream source = response.GetResponseStream())
+            using (FileStream destination = File.Create(archive + ".part"))
+            {
+                byte[] buffer = new byte[128 * 1024];
+                int count;
+                while ((count = source.Read(buffer, 0, buffer.Length)) > 0)
+                {
+                    if (closing) throw new OperationCanceledException();
+                    destination.Write(buffer, 0, count);
+                    received += count;
+                    if (clock.ElapsedMilliseconds - lastUpdate >= 250 || received == total)
+                    {
+                        lastUpdate = clock.ElapsedMilliseconds;
+                        SetStartup("文件下载", "Python 运行环境 · " + TransferDetail(received, total, received / Math.Max(.01, clock.Elapsed.TotalSeconds)),
+                            total > 0 ? (int?)(100.0 * received / total) : null);
+                    }
+                }
+            }
+            if (total >= 0 && received != total) throw new IOException("Python 下载不完整，请重试。");
+        }
+        File.Move(archive + ".part", archive);
     }
 
     private void InstallPython(string python, bool useCuda)
@@ -327,32 +470,30 @@ internal sealed class Launcher : Form
                 if (!File.Exists(python))
                 {
                     string archive = Path.Combine(slot, "python-3.11.18.tar.gz");
-                    ServicePointManager.SecurityProtocol |= SecurityProtocolType.Tls12;
                     if (!File.Exists(archive))
-                        using (WebClient client = new WebClient())
-                        {
-                            client.DownloadFile(url, archive + ".part");
-                            File.Move(archive + ".part", archive);
-                        }
+                        DownloadPython(url, archive);
+                    SetStartup("文件校验", "正在验证 Python 归档 SHA-256。", null);
                     using (SHA256 checksum = SHA256.Create())
                     using (FileStream file = File.OpenRead(archive))
                         if (!String.Equals(BitConverter.ToString(checksum.ComputeHash(file)).Replace("-", ""), sha, StringComparison.OrdinalIgnoreCase))
                             throw new InvalidDataException("Python 下载校验失败。请移走未通过校验的初始化归档后重试。\r\n" + archive);
                     string tar = Path.Combine(Environment.SystemDirectory, "tar.exe");
                     ProcessStartInfo extract = PythonInfo(tar, "-xf \"" + archive + "\" -C \"" + slot + "\"", false);
+                    SetStartup("文件解压", "正在解压 Python 运行环境。", null);
                     if (RunSetup(extract, 240, group) != 0 || !File.Exists(python)) throw new IOException("无法解压 Python 运行环境。");
                 }
                 string tier = useCuda ? "cu121" : "cpu";
                 string lockPath = Path.Combine(slot, "pypi.lock.txt");
                 File.WriteAllLines(lockPath, Array.FindAll(File.ReadAllLines(requirements), line =>
                     !line.StartsWith("--") && !Regex.IsMatch(line, @"^(torch|torchaudio|torchvision)==")), new UTF8Encoding(false));
-                string pip = "-I -B -m pip --isolated --disable-pip-version-check install --only-binary=:all: --no-deps ";
+                string pip = "-I -B -m pip --isolated --disable-pip-version-check install --only-binary=:all: --no-deps --progress-bar raw --no-color ";
                 string wheels = Path.Combine(Path.GetDirectoryName(slot), "wheels");
-                string local = Directory.Exists(wheels) ? "--no-index --find-links \"" + wheels + "\" " : null;
-                if (RunSetup(PythonInfo(python, pip + (repair ? "--ignore-installed " : "") + (local ?? "--index-url https://download.pytorch.org/whl/" + tier + " ") +
-                    " torch==2.5.1+" + tier + " torchvision==0.20.1+" + tier + " torchaudio==2.5.1+" + tier, !useCuda), 7200, group) != 0 ||
-                    RunSetup(PythonInfo(python, pip + (local ?? "--index-url https://pypi.org/simple ") + "-r \"" + lockPath + "\"", !useCuda), 3600, group) != 0 ||
-                    RunSetup(PythonInfo(python, "-I -B -m pip check", !useCuda), 60, group) != 0 || !RuntimeReady(python, useCuda))
+                string local = Directory.Exists(wheels) ? "--find-links \"" + wheels + "\" " : "";
+                SetStartup("依赖安装", "正在准备 PyTorch 依赖。", null);
+                if (RunSetup(PythonInfo(python, pip + (repair ? "--ignore-installed " : "") + local + "--index-url https://download.pytorch.org/whl/" + tier + " " +
+                    " torch==2.5.1+" + tier + " torchvision==0.20.1+" + tier + " torchaudio==2.5.1+" + tier, !useCuda), 7200, group, "PyTorch") != 0 ||
+                    RunSetup(PythonInfo(python, pip + local + "--index-url https://pypi.org/simple -r \"" + lockPath + "\"", !useCuda), 3600, group, "分轨依赖") != 0 ||
+                    RunSetup(PythonInfo(python, "-I -B -m pip check", !useCuda), 60, group, "依赖校验") != 0 || !RuntimeReady(python, useCuda))
                     throw new InvalidOperationException("依赖安装或兼容性检查失败。已安装的文件会在重试时复用。");
             }
             finally { setupJob = null; }
@@ -429,9 +570,13 @@ internal sealed class Launcher : Form
 
     private void Fail(string message)
     {
-        status.Visible = true;
-        status.BringToFront();
-        status.Text = message;
+        startupPanel.Visible = true;
+        startupPanel.BringToFront();
+        startupProgress.Style = ProgressBarStyle.Continuous;
+        startupProgress.Value = 0;
+        status.Text = "启动失败";
+        startupDetail.Text = message;
+        startupRetry.Visible = workspace == null && backend == null;
     }
 
     private bool IsWorkspaceAddress(string address)
