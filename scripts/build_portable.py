@@ -20,6 +20,7 @@ import zipfile
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
+RELEASE_VERSION = "0.1.4"
 GITHUB_ASSET_LIMIT = 2 * 1024**3
 CUDA_OVERLAY_FILES = frozenset(
     "runtime/Lib/site-packages/torch/lib/" + name for name in (
@@ -122,7 +123,7 @@ def compile_launcher(destination: Path, *, lightweight: bool = False) -> None:
 
 
 def build_launcher_zip(output):
-    name = "MusicSeparation_AI-v0.1.3-win-x64-launcher"
+    name = f"MusicSeparation_AI-v{RELEASE_VERSION}-win-x64-launcher"
     output.mkdir(parents=True, exist_ok=True)
     archive = output / (name + ".zip")
     checksum = archive.with_suffix(".zip.sha256")
@@ -140,7 +141,7 @@ def build_launcher_zip(output):
             target.parent.mkdir(parents=True, exist_ok=True)
             shutil.copy2(ROOT / "models" / asset, target)
         for name_source in ("LICENSE", "README.md", "CHANGELOG.md", "requirements.lock.txt",
-                            "docs/THIRD_PARTY_LICENSES.md", "docs/RELEASE_NOTES_V0.1.3.md"):
+                            "docs/THIRD_PARTY_LICENSES.md", f"docs/RELEASE_NOTES_V{RELEASE_VERSION}.md"):
             target = stage / name_source
             target.parent.mkdir(parents=True, exist_ok=True)
             shutil.copy2(ROOT / name_source, target)

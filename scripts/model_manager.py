@@ -5,6 +5,8 @@ import hashlib
 import http.client
 import ipaddress
 import json
+import os
+import re
 import socket
 import shutil
 import ssl
@@ -12,10 +14,14 @@ import subprocess
 import sys
 import threading
 import time
+import traceback
+from contextlib import contextmanager
+from datetime import datetime, timezone
 from dataclasses import dataclass, replace
 from pathlib import Path
 from urllib.parse import urlsplit, urljoin
 from urllib.request import getproxies
+import urllib.request
 
 import requests
 import urllib3
@@ -153,6 +159,118 @@ class PublicHTTPS:
         raise ValueError("重定向次数过多。")
 
 
+# Only the pinned SW preset may use proxy-side hostname resolution. Do not
+# extend this path to arbitrary user URLs or arbitrary redirect destinations.
+SW_DOWNLOAD_HOSTS = frozenset({
+    "huggingface.co", "us.aws.cdn.hf.co", "eu.aws.cdn.hf.co",
+    "cdn-lfs.huggingface.co", "cdn-lfs-us-1.huggingface.co",
+    "cas-bridge.xethub.hf.co",
+})
+_sw_log_lock = threading.Lock()
+
+
+def _safe_url(url):
+    try:
+        parsed = urlsplit(url)
+        host = parsed.hostname or ""
+        if ":" in host:
+            host = f"[{host}]"
+        port = f":{parsed.port}" if parsed.port else ""
+        return f"{parsed.scheme}://{host}{port}{parsed.path}"
+    except ValueError:
+        return "[invalid URL]"
+
+
+def _redact_diagnostic(text):
+    # Signed CDN URLs and proxy credentials must never be written to logs.
+    text = re.sub(r"""https?://[^\s"'<>]+""", lambda m: _safe_url(m.group()), text,
+                  flags=re.IGNORECASE)
+    return re.sub(r"""([^\s"'<>?]+)\?[^\s"'<>]+""", r"\1?[redacted]", text)
+
+
+def _sw_log(root, network, message, exc=None):
+    detail = f"{datetime.now(timezone.utc).isoformat()} network={network} {message}"
+    if exc is not None:
+        detail += "\n" + "".join(traceback.format_exception(type(exc), exc, exc.__traceback__))
+    try:
+        with _sw_log_lock:
+            folder = Path(root) / "logs"
+            folder.mkdir(parents=True, exist_ok=True)
+            path = folder / "sw6-download.log"
+            if path.exists() and path.stat().st_size > 5 * 1024 * 1024:
+                path.replace(folder / "sw6-download.log.1")
+            with path.open("a", encoding="utf-8") as log:
+                log.write(_redact_diagnostic(detail) + "\n")
+    except OSError:
+        # A read-only installation must not turn a download error into a crash.
+        pass
+
+
+def _sw_system_proxy():
+    # On Windows prefer the configured WinINET proxy even when a launcher
+    # inherited unrelated HTTP(S)_PROXY variables. PAC/WPAD is not evaluated.
+    registry = getattr(urllib.request, "getproxies_registry", None)
+    configured = registry() if registry else {}
+    proxy = configured.get("https") or configured.get("http")
+    if proxy:
+        return proxy, "windows-static"
+    proxy = getproxies().get("https", "")
+    return proxy, "python-environment" if proxy else "none"
+
+
+class SWPresetHTTPS:
+    """Use hostname CONNECT for the pinned HF preset, with strict redirects.
+
+    The general-purpose PublicHTTPS transport still pins resolved public IPs
+    for arbitrary URLs. A configured proxy must see the hostname for its
+    domain routing rules to work. TLS remains verified end to end.
+    """
+
+    def __init__(self, diagnostic, windows_proxy=False):
+        self.diagnostic = diagnostic
+        self.windows_proxy = windows_proxy
+
+    @contextmanager
+    def get(self, url, headers, proxies, stream, timeout):
+        if not proxies:
+            with PublicHTTPS().get(url, headers=headers, proxies=proxies, stream=stream, timeout=timeout) as response:
+                yield response
+            return
+        proxy = urlsplit(proxies["https"])
+        if proxy.scheme != "http" or not proxy.hostname or proxy.username or proxy.password:
+            raise ValueError("当前仅支持无凭据 HTTP CONNECT 代理。")
+        with requests.Session() as client:
+            client.trust_env = False
+            for _ in range(6):
+                parsed = urlsplit(url)
+                if (parsed.scheme.lower() != "https" or parsed.hostname not in SW_DOWNLOAD_HOSTS
+                        or parsed.username or parsed.password or parsed.port not in (None, 443)):
+                    raise ValueError("SW 来源重定向到未允许的 HTTPS 主机。")
+                self.diagnostic("request " + _safe_url(url))
+                bypass = getattr(urllib.request, "proxy_bypass_registry", None)
+                active_proxies = {} if self.windows_proxy and bypass and bypass(parsed.hostname) else proxies
+                response = client.get(url, headers={**headers, "Cache-Control": "no-cache"},
+                                      proxies=active_proxies, stream=True, timeout=timeout,
+                                      allow_redirects=False, verify=True)
+                self.diagnostic(f"HTTP {response.status_code} {_safe_url(url)} "
+                                f"tls=verified dns={'proxy' if active_proxies else 'local'} "
+                                f"length={response.headers.get('Content-Length')} "
+                                f"range={response.headers.get('Content-Range')}")
+                if response.is_redirect:
+                    location = response.headers.get("Location")
+                    response.close()
+                    if not location:
+                        raise ValueError("重定向缺少目标地址。")
+                    url = urljoin(url, location)
+                    continue
+                try:
+                    yield response
+                finally:
+                    response.close()
+                return
+            raise ValueError("SW 下载重定向次数过多。")
+
+
 def verify_file(path, model):
     if path.stat().st_size != model.size:
         raise ValueError("模型大小不匹配。")
@@ -174,7 +292,8 @@ def validate_model_payload(kind, path):
         raise ValueError("模型结构或安全加载校验失败，请检查运行环境和模型文件。")
 
 
-def download_weight(model, part, proxy, cancel, progress, session=requests, notice=lambda *_: None):
+def download_weight(model, part, proxy, cancel, progress, session=requests, notice=lambda *_: None,
+                    diagnostic=None):
     """Resume a pinned transfer and verify it before the caller publishes it."""
     if not model.download_url:
         raise ValueError("此模型仅支持手动导入。")
@@ -198,9 +317,11 @@ def download_weight(model, part, proxy, cancel, progress, session=requests, noti
         received = offset
         notice("connecting", "正在连接下载来源。")
         progress(received, 0, attempt)
+        if diagnostic:
+            diagnostic(f"attempt={attempt} offset={offset} request={_safe_url(model.download_url)}")
         try:
             with session.get(model.download_url, headers=headers, proxies=proxies,
-                             stream=True, timeout=(6, 6)) as response:
+                             stream=True, timeout=(15, 45) if diagnostic else (6, 6)) as response:
                 response.raise_for_status()
                 restarted = False
                 if response.status_code == 200:
@@ -229,7 +350,13 @@ def download_weight(model, part, proxy, cancel, progress, session=requests, noti
             if received == model.size:
                 break
         except (requests.RequestException, OSError) as exc:
+            if diagnostic:
+                diagnostic(f"attempt={attempt} failed", exc)
             if attempt == 3:
+                if diagnostic:
+                    detail = _redact_diagnostic(str(exc))[:300]
+                    raise ValueError(f"连接模型来源失败（{type(exc).__name__}）：{detail}。"
+                                     "请重试，详细记录见 logs/sw6-download.log。") from exc
                 raise ValueError(f"连接模型来源失败（{type(exc).__name__}）。请检查网络或代理后重试。") from None
             notice("connecting", f"连接中断，正在重试（{attempt}/3）。")
         if attempt < 3 and cancel.wait(attempt):
@@ -495,8 +622,22 @@ class ModelStore:
                 if reason == "cancelled":
                     self._discard_download(kind)
         except (OSError, ValueError) as exc:
+            if kind == "six_sw":
+                _sw_log(self.root, self.transfers.get(kind, {}).get("network", "unknown"),
+                        "SW installation failed", exc)
             with self.lock:
                 self.transfers[kind].update(status="failed", error=str(exc))
+                if importing:
+                    part.unlink(missing_ok=True)
+        except Exception as exc:
+            if kind != "six_sw":
+                raise
+            _sw_log(self.root, self.transfers.get(kind, {}).get("network", "unknown"),
+                    "Unexpected SW installation error", exc)
+            with self.lock:
+                self.transfers[kind].update(status="failed", error=(
+                    f"{type(exc).__name__}: {_redact_diagnostic(str(exc))[:300]}。"
+                    "详情见 logs/sw6-download.log。"))
                 if importing:
                     part.unlink(missing_ok=True)
         finally:
@@ -536,8 +677,12 @@ class ModelStore:
             raise ValueError("默认下载来源或使用条件未确认。")
         if not isinstance(network, str) or not isinstance(proxy_url, str):
             raise ValueError("网络设置无效。")
+        proxy_source = network
         if network == "system":
-            proxy_url = getproxies().get("https", "")
+            if kind == "six_sw":
+                proxy_url, proxy_source = _sw_system_proxy()
+            else:
+                proxy_url = getproxies().get("https", "")
         elif network == "direct":
             proxy_url = ""
         elif network != "proxy":
@@ -558,6 +703,13 @@ class ModelStore:
         event = self._begin(kind, force=force)
         if event is None:
             return
+        if kind == "six_sw":
+            with self.lock:
+                self.transfers[kind]["network"] = network
+            proxy_host = urlsplit(proxy_url).hostname if proxy_url else "none"
+            _sw_log(self.root, network, f"SW transfer started proxy_source={proxy_source} proxy_host={proxy_host} "
+                    "connect_timeout=15 read_timeout=45 "
+                    f"proxy_env_present={any(k.lower().endswith('_proxy') for k in os.environ)}")
         folder = self.model_dir(kind)
         part = folder / (model.filename + ".download.part")
         config_part = folder / (model.config + ".download.part")
@@ -574,7 +726,9 @@ class ModelStore:
         def work():
             if part.is_symlink() or config_part.is_symlink():
                 raise ValueError("下载缓存不能是符号链接。")
-            session = PublicHTTPS()
+            diagnostic = (lambda message, exc=None: _sw_log(self.root, network, message, exc)) if kind == "six_sw" else None
+            session = (SWPresetHTTPS(diagnostic, windows_proxy=proxy_source == "windows-static")
+                       if kind == "six_sw" and preset else PublicHTTPS())
             if kind == "six_sw":
                 config = replace(model, filename=model.config, size=model.config_size or 4852,
                                  sha256=model.config_sha256, download_url=config_url)
@@ -592,7 +746,7 @@ class ModelStore:
                 else:
                     download_weight(config, config_part, proxy_url, event,
                                     lambda *args: self._file_progress(kind, model.config, *args), session=session,
-                                    notice=lambda *args: self._notice(kind, *args))
+                                    notice=lambda *args: self._notice(kind, *args), diagnostic=diagnostic)
             existing = folder / model.filename
             reuse = False
             if not force and not part.exists() and existing.is_file():
@@ -605,7 +759,7 @@ class ModelStore:
                 requested = replace(model, download_url=weight_url)
                 download_weight(requested, part, proxy_url, event,
                                 lambda *args: self._file_progress(kind, model.filename, *args), session=session,
-                                notice=lambda *args: self._notice(kind, *args))
+                                notice=lambda *args: self._notice(kind, *args), diagnostic=diagnostic)
             else:
                 self._file_progress(kind, model.filename, model.size, 0, 1)
 

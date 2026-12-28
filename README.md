@@ -1,8 +1,8 @@
 # MusicSeparation_AI
 
-v0.1.3 轻量版支持双轨、快速六轨与 SW 高质量六轨（实验性）。模型中心可一键下载 ViperX 1297、HTDemucs 6s 和 SW 6stem（SW 同时下载 CKPT 与 YAML），下载前会显示来源与授权提示；也可导入本地文件或填写自定义 HTTPS 地址，软件按固定大小和 SHA-256 校验后安装。模型中心支持直接连接、系统代理或用户指定的无凭据 HTTP CONNECT 代理。SW 需要权重和 YAML 两个文件。
+v0.1.4 轻量版支持双轨、快速六轨与 SW 高质量六轨（实验性）。模型中心可一键下载 ViperX 1297、HTDemucs 6s 和 SW 6stem（SW 同时下载 CKPT 与 YAML），下载前会显示来源与授权提示；也可导入本地文件或填写自定义 HTTPS 地址，软件按固定大小和 SHA-256 校验后安装。模型中心支持直接连接、系统代理或用户指定的无凭据 HTTP CONNECT 代理。SW 需要权重和 YAML 两个文件。
 
-**v0.1.3 Windows 轻量启动包**。解压后双击 `MusicSplit.exe`。应用会复用兼容环境，或在确认后联网获取所需运行库。首次启动需要 WebView2，分轨可在模型中心下载或导入有权使用的模型，FFmpeg 按需获取。环境就绪后可以离线处理普通音频。参见 [v0.1.3 发行说明](docs/RELEASE_NOTES_V0.1.2.md)。
+**v0.1.4 Windows 轻量启动包**。解压后双击 `MusicSplit.exe`。应用会复用兼容环境，或在确认后联网获取所需运行库。首次启动需要 WebView2，分轨可在模型中心下载或导入有权使用的模型，FFmpeg 按需获取。环境就绪后可以离线处理普通音频。参见 [v0.1.4 发行说明](docs/RELEASE_NOTES_V0.1.4.md)。
 
 ## 许可证
 
@@ -14,7 +14,7 @@ GitHub 仓库包含源码、文档、模型配置和实验代码。便携运行�
 
 ## Windows 启动包
 
-从 [GitHub Releases](https://github.com/Yanami-Anna12/MusicSeparation_AI/releases) 下载 `MusicSeparation_AI-v0.1.3-win-x64-launcher.zip` 和对应 `.sha256`。用 `Get-FileHash -Algorithm SHA256` 核对 ZIP，解压到可写目录后双击 `MusicSplit.exe`。首次安装可选择 CPU 或 NVIDIA CUDA。旧的双 ZIP 打包说明仅适用于本地开发构建。使用细节见 [v0.1.3 发行说明](docs/RELEASE_NOTES_V0.1.2.md)。
+从 [GitHub Releases](https://github.com/Yanami-Anna12/MusicSeparation_AI/releases) 下载 `MusicSeparation_AI-v0.1.4-win-x64-launcher.zip` 和对应 `.sha256`。用 `Get-FileHash -Algorithm SHA256` 核对 ZIP，解压到可写目录后双击 `MusicSplit.exe`。首次安装可选择 CPU 或 NVIDIA CUDA。旧的双 ZIP 打包说明仅适用于本地开发构建。使用细节见 [v0.1.4 发行说明](docs/RELEASE_NOTES_V0.1.4.md)。
 
 | 模式 | 模型 | 结果 |
 | --- | --- | --- |
