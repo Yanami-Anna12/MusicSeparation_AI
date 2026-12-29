@@ -16,6 +16,8 @@ sys.path.insert(0, str(ROOT / "scripts"))
 import numpy as np
 import soundfile as sf
 import torch
+from scipy.signal import resample_poly
+from math import gcd
 
 from bs_roformer_sw import NAMES, separate_waveform
 from common import select_compute_device
@@ -31,9 +33,16 @@ def main() -> int:
 
     started = time.perf_counter()
     with sf.SoundFile(args.input) as source:
-        if source.samplerate != 44100 or source.channels != 2:
-            raise ValueError("SW 6stem 当前要求输入为 44.1 kHz 立体声，未对源音频重采样或改声道。")
+        source_rate = source.samplerate
         audio = source.read(dtype="float32", always_2d=True)
+    if audio.shape[1] == 1:
+        audio = np.repeat(audio, 2, axis=1)
+    elif audio.shape[1] != 2:
+        raise ValueError("SW 6stem 支持单声道或立体声输入。")
+    if source_rate != 44100:
+        divisor = gcd(source_rate, 44100)
+        print(f"SW_PROGRESS 1 正在将 {source_rate} Hz 转换为 44100 Hz", flush=True)
+        audio = resample_poly(audio, 44100 // divisor, source_rate // divisor, axis=0).astype(np.float32)
     if not np.isfinite(audio).all():
         raise ValueError("输入含 NaN 或 Inf。")
 

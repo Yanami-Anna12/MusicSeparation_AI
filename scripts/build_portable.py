@@ -20,7 +20,7 @@ import zipfile
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
-RELEASE_VERSION = "0.1.4"
+RELEASE_VERSION = "0.1.5"
 GITHUB_ASSET_LIMIT = 2 * 1024**3
 CUDA_OVERLAY_FILES = frozenset(
     "runtime/Lib/site-packages/torch/lib/" + name for name in (

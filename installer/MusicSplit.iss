@@ -5,7 +5,7 @@
 [Setup]
 AppId={{D118660C-BE15-4859-AF05-0E04BC9B535C}
 AppName=MusicSplit
-AppVersion=0.1.4
+AppVersion=0.1.5
 DefaultDirName={localappdata}\Programs\MusicSplit
 DefaultGroupName=MusicSplit
 PrivilegesRequired=lowest
